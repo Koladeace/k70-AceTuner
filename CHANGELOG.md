@@ -1,5 +1,21 @@
 # K70 Ace Tuner - Changelog
 
+## App / modulo LSPosed 1.1.0 (versionCode 8)
+- **Interfaz renovada** con tema claro/oscuro, cabecera con estado en vivo (bateria en anillo, monitor, permiso, perfil KernelSU y red) y 4 pestanas: Panel, Registro, Ajustes y Updates.
+- **Graficos en tiempo real** (ultimos 10 min, muestreo cada 2 s): bateria %, temperatura, CPU %, RAM % y red (descarga/subida).
+- **Monitor en tiempo real** (`MonitorService`): servicio en primer plano con notificacion persistente, `START_STICKY`, arranque automatico (`BootReceiver`) y registro persistente rotativo (`monitor.log`) para sobrevivir a cierres de HyperOS. Botones para bateria sin restricciones y Autostart.
+- **Registro en tiempo real** con filtros (Todos/Wakelock/KSU/Red/Sistema), auto-scroll, copiar, compartir y limpiar.
+- **Panel KernelSU real**: perfil actual, qdisc wlan0, sysctl y ajustes globales via `k70ctl status`; botones `balanced`, `battery`, restaurar y actualizar estado.
+- **Aplicacion inmediata**: `ContentObserver` sobre `Settings.Global` invalida la cache al instante; boton **Aplicar ahora** que reinicia las apps del alcance (y las de reglas por app).
+- **Presets rapidos** de duracion (30/60/120 s), opcion **Solo pantalla apagada**, **Excluir procesos auxiliares** (`:fbns`, `:pretosproc`, etc. por defecto) y limite de wakelocks tambien para `acquire(0)`/timeout sin limite.
+- **Configuracion por app** (`app_overrides` JSON): maximo de segundos propio o eximir la app.
+- **Etiquetas protegidas editables** (modo Conservador/Estricto/personalizado) ademas de las palabras criticas por defecto.
+- **Diagnostico en app**: estado real de `WRITE_SECURE_SETTINGS`, notificaciones, optimizacion de bateria, modulo, apps con hooks, ultimos recortes y boton para conceder el permiso con Root.
+- **Actualizador reforzado**: verificacion SHA-256 del asset (`digest` de GitHub), firma y version con `PackageManager`, cancelar descarga, limpieza de cache, auto-check al abrir (con limite de frecuencia) y comprobacion al volver a la app (`onResume`).
+- **Quick Settings Tile** para activar/desactivar el limite de wakelocks desde la barra de ajustes rapidos.
+- Reaplicacion de configuracion y estado al volver a la app (`onResume`).
+- Modulo KernelSU sin cambios funcionales (v1.0.2 / 102).
+
 ## Modulo KernelSU 1.0.2 (versionCode 102)
 - Canal de actualizacion movido al repositorio publico `Koladeace/k70-AceTuner` (`updateJson` en `module.prop`).
 - Sin cambios funcionales: mismo perfil `balanced`, `fq_codel`, sysctl y `network_recommendations_enabled=-1`.

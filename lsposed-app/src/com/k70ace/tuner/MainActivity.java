@@ -1,477 +1,591 @@
 package com.k70ace.tuner;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.content.DialogInterface;
-import android.content.Intent;
-import android.content.SharedPreferences;
-import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
-import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
-import android.widget.ScrollView;
-import android.widget.SeekBar;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.File;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+/**
+ * Interfaz moderna de K70 Ace Tuner: cabecera con estado en vivo, 4 pestanas
+ * (Panel, Registro, Ajustes, Updates) y monitor en tiempo real.
+ */
 public class MainActivity extends Activity {
-    private SharedPreferences prefs;
+    Ui ui;
+
+    private FrameLayout contentHost;
+    private final LinearLayout[] tabContainers = new LinearLayout[4];
+    private final TextView[] tabLabels = new TextView[4];
+    private final View[] tabIndicators = new View[4];
+    private final String[] tabTitles = new String[] { "Panel", "Registro", "Ajustes", "Updates" };
+
+    private RingView ring;
+    private TextView chipMonitor;
+    private TextView chipPerm;
+    private TextView chipKsu;
+    private TextView chipNet;
+
+    private DashboardPanel dashboard;
+    private LogPanel logPanel;
+    private SettingsPanel settingsPanel;
+    private UpdatesPanel updatesPanel;
+
+    private int currentTab = 0;
+    private boolean resumed = false;
+    private boolean refreshScheduled = false;
     private boolean writeWarned = false;
-    private ExecutorService updateExecutor;
-    private Button updateButton;
-    private ProgressBar updateProgress;
-    private TextView updateStatus;
+
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService rootExecutor = Executors.newSingleThreadExecutor();
+
+    private final Runnable refreshRunnable = new Runnable() {
+        @Override
+        public void run() {
+            scheduleRefresh();
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        updateExecutor = Executors.newSingleThreadExecutor();
-        prefs = ConfigStore.prefs(this);
+        LogFile.init(this);
         boolean syncOk = ConfigStore.migrateToGlobal(this);
-        if (!syncOk) warnWriteOnce();
+        ui = new Ui(this);
+        if (savedInstanceState != null) {
+            currentTab = savedInstanceState.getInt("k70_tab", 0);
+        }
+        if (currentTab < 0 || currentTab > 3) currentTab = 0;
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setBackgroundColor(Color.parseColor("#F4F7F4"));
+        buildUi();
+        if (ConfigStore.isMonitorEnabled(this)) {
+            MonitorService.start(this);
+        }
+        if (!syncOk) {
+            warnWrite();
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !Diagnostics.hasPostNotifications(this)) {
+            try {
+                requestPermissions(new String[] { android.Manifest.permission.POST_NOTIFICATIONS }, 7001);
+            } catch (Throwable ignored) {
+            }
+        }
+        QuickTileService.refresh(this);
+    }
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(18);
-        root.setPadding(pad, pad, pad, dp(28));
+    private void buildUi() {
+        LinearLayout root = ui.column();
+        root.setBackgroundColor(ui.p.bg);
 
-        TextView title = new TextView(this);
-        title.setText("K70 Ace Tuner");
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextColor(Color.parseColor("#1B5E20"));
-        root.addView(title);
+        // --- Cabecera ---
+        LinearLayout header = ui.column();
+        header.setBackground(ui.headerGradient());
+        int hp = ui.dp(16);
+        header.setPadding(hp, ui.dp(14), hp, ui.dp(14));
 
-        TextView subtitle = new TextView(this);
-        subtitle.setText("Bateria y red para tu Redmi K70 (KernelSU + LSPosed)");
-        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        subtitle.setTextColor(Color.parseColor("#4A5B4A"));
-        subtitle.setPadding(0, dp(2), 0, dp(16));
-        root.addView(subtitle);
+        LinearLayout top = ui.row();
+        LinearLayout titles = ui.column();
+        TextView title = ui.text("K70 Ace Tuner", 21, ui.p.headerText, true);
+        titles.addView(title);
+        TextView subtitle = ui.text("Redmi K70 · KernelSU + LSPosed · v" + Diagnostics.appVersion(this),
+                12, ui.p.headerMuted, false);
+        titles.addView(subtitle);
+        top.addView(titles, ui.lpWeight(1));
 
-        // --- Wakelock control card ---
-        LinearLayout wakeCard = addCard(root, "Control de wakelocks (LSPosed)");
+        ring = new RingView(this);
+        LinearLayout.LayoutParams ringLp = new LinearLayout.LayoutParams(ui.dp(66), ui.dp(66));
+        top.addView(ring, ringLp);
+        header.addView(top, ui.lpMatchWrap());
 
-        addSwitch(wakeCard, "Activar limite de wakelocks", "Interruptor general del modulo LSPosed.", ConfigStore.KEY_ENABLED, true);
-        addSwitch(wakeCard, "Limitar wakelocks parciales", "Solo actua sobre PARTIAL_WAKE_LOCK de las apps en el alcance de LSPosed.", ConfigStore.KEY_CLAMP, true);
-        addSwitch(wakeCard, "Limitar acquire() sin timeout", "Convierte acquire() en acquire(maximo) para que no quede retenido indefinidamente.", ConfigStore.KEY_NOARG, true);
-        addSwitch(wakeCard, "Limitar acquire(timeout) largos", "Recorta tiempos de espera mayores que el maximo configurado.", ConfigStore.KEY_TIMEOUT, true);
-        addSwitch(wakeCard, "Respetar wakelocks criticos", "No toca etiquetas de llamadas, VoIP, audio, GPS, WiFi, Bluetooth, camara, etc.", ConfigStore.KEY_SKIP_ESSENTIAL, true);
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout chips = ui.row();
+        chips.setPadding(0, ui.dp(10), 0, 0);
+        chipMonitor = ui.headerChip("Monitor: --");
+        chipPerm = ui.headerChip("Permiso: --");
+        chipKsu = ui.headerChip("KSU: --");
+        chipNet = ui.headerChip("Red: --");
+        addHeaderChip(chips, chipMonitor);
+        addHeaderChip(chips, chipPerm);
+        addHeaderChip(chips, chipKsu);
+        addHeaderChip(chips, chipNet);
+        chipScroll.addView(chips);
+        header.addView(chipScroll, ui.lpMatchWrap());
+        root.addView(header, ui.lpMatchWrap());
 
-        TextView seekLabel = new TextView(this);
-        seekLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        seekLabel.setTextColor(Color.parseColor("#1F2A1F"));
-        seekLabel.setPadding(0, dp(12), 0, dp(2));
-        final int initialSec = clampSec(ConfigStore.readInt(this, ConfigStore.KEY_MAX_SEC, ConfigStore.DEFAULT_MAX_SEC));
-        seekLabel.setText("Duracion maxima: " + initialSec + " s");
-
-        SeekBar seek = new SeekBar(this);
-        seek.setMax(285); // 15..300 seconds
-        seek.setProgress(initialSec - 15);
-        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                int sec = progress + 15;
-                seekLabel.setText("Duracion maxima: " + sec + " s");
-                if (fromUser) {
-                    if (!ConfigStore.writeInt(MainActivity.this, ConfigStore.KEY_MAX_SEC, sec)) {
-                        warnWriteOnce();
-                    }
-                    notifyProvider();
+        // --- Pestanas ---
+        LinearLayout tabBar = ui.row();
+        tabBar.setBackgroundColor(ui.p.surface);
+        tabBar.setElevation(ui.dp(2));
+        tabBar.setPadding(ui.dp(6), 0, ui.dp(6), 0);
+        for (int i = 0; i < tabTitles.length; i++) {
+            final int idx = i;
+            LinearLayout tab = ui.column();
+            tab.setGravity(Gravity.CENTER_HORIZONTAL);
+            tab.setPadding(0, ui.dp(10), 0, ui.dp(6));
+            tab.setBackground(ui.ripple(0x00000000, 12));
+            TextView label = ui.text(tabTitles[i], 12, ui.p.textMuted, true);
+            tab.addView(label);
+            View ind = new View(this);
+            LinearLayout.LayoutParams indLp = new LinearLayout.LayoutParams(ui.dp(26), ui.dp(3));
+            indLp.topMargin = ui.dp(6);
+            ind.setLayoutParams(indLp);
+            ind.setBackground(ui.rounded(ui.p.accentDark, 3));
+            ind.setVisibility(View.INVISIBLE);
+            tab.addView(ind);
+            tab.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    selectTab(idx, null);
                 }
-            }
+            });
+            tabBar.addView(tab, ui.lpWeight(1));
+            tabContainers[i] = tab;
+            tabLabels[i] = label;
+            tabIndicators[i] = ind;
+        }
+        root.addView(tabBar, ui.lpMatchWrap());
 
-            @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {
-            }
+        contentHost = new FrameLayout(this);
+        contentHost.setBackgroundColor(ui.p.bg);
+        root.addView(contentHost, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-            }
-        });
-        wakeCard.addView(seekLabel);
-        wakeCard.addView(seek);
+        setContentView(root);
 
-        addText(wakeCard, "Recomendado: 60 s. Valores mas bajos ahorran mas bateria pero pueden retrasar tareas en segundo plano.", 12, "#5F6F5F", dp(8), 0);
-        addText(wakeCard, "Los cambios se comparten con las apps mediante Settings.Global; pueden tardar hasta 60 s en aplicarse o aplicarse al forzar cierre de la app.", 12, "#5F6F5F", dp(4), 0);
+        // --- Paneles ---
+        dashboard = new DashboardPanel(this);
+        logPanel = new LogPanel(this);
+        settingsPanel = new SettingsPanel(this);
+        updatesPanel = new UpdatesPanel(this);
+        selectTab(currentTab, null);
+    }
 
-        // --- Activation card ---
-        LinearLayout helpCard = addCard(root, "Como activarlo");
-        addText(helpCard,
-                "1. En LSPosed, activa el modulo \"K70 Ace Tuner\".\n" +
-                "2. Marca las apps cuyo alcance quieras limitar. Por defecto ya se dejan preparadas Facebook, Messenger, Instagram y TikTok; puedes anadir o quitar apps (WhatsApp, Telegram, etc.) desde LSPosed.\n" +
-                "3. Fuerza el cierre de la app o reinicia para que el cambio surta efecto.\n\n" +
-                "El modulo solo se carga en las apps incluidas en el alcance de LSPosed. No enciende ni apaga radios, no corta llamadas y no bloquea notificaciones.",
-                13, "#334033", 0, dp(4));
+    private void addHeaderChip(LinearLayout chips, TextView chip) {
+        LinearLayout.LayoutParams lp = ui.lpWrapWrap();
+        lp.rightMargin = ui.dp(6);
+        chips.addView(chip, lp);
+    }
 
-        Button openLsp = new Button(this);
-        openLsp.setText("Abrir LSPosed");
-        openLsp.setAllCaps(false);
-        openLsp.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                openLsposed();
-            }
-        });
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.topMargin = dp(10);
-        helpCard.addView(openLsp, blp);
+    void selectTab(int index, String logFilter) {
+        if (index < 0 || index > 3) return;
+        if (index == 1 && logFilter != null) {
+            logPanel.setFilter(logFilter);
+        }
+        currentTab = index;
+        View v;
+        if (index == 0) v = dashboard.view();
+        else if (index == 1) v = logPanel.view();
+        else if (index == 2) v = settingsPanel.view();
+        else v = updatesPanel.view();
+        contentHost.removeAllViews();
+        contentHost.addView(v, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        for (int i = 0; i < tabContainers.length; i++) {
+            boolean on = i == index;
+            tabLabels[i].setTextColor(on ? ui.p.accentDark : ui.p.textMuted);
+            tabIndicators[i].setVisibility(on ? View.VISIBLE : View.INVISIBLE);
+        }
+        if (index == 0) dashboard.refresh();
+        else if (index == 1) logPanel.refresh();
+        else if (index == 2) settingsPanel.onShown();
+        else updatesPanel.onShown();
+        scheduleRefresh();
+    }
 
-        // --- KernelSU info card ---
-        LinearLayout ksuCard = addCard(root, "Modulo KernelSU (red y bateria)");
-        addText(ksuCard,
-                "El modulo K70 Ace Tuner aplica en cada arranque:\n" +
-                "• fq_codel (qdisc) en WiFi/datos + TCP fastopen, slow-start-after-idle off y MTU probing.\n" +
-                "• Escaneo WiFi siempre disponible: desactivado.\n" +
-                "• Throttling de escaneos WiFi: activado y log verbose: desactivado.\n" +
-                "• \"Datos moviles siempre activos\" y recomendaciones de red: desactivados.\n" +
-                "• Perfil balanced por defecto: NO cambia AOD ni 120 Hz.\n\n" +
-                "Perfil battery opcional (solo manual, cambia AOD y refresco a 60 Hz):\n" +
-                "su -c \"sh /data/adb/modules/k70_tuner/k70ctl battery\"\n" +
-                "Volver a balanced:\n" +
-                "su -c \"sh /data/adb/modules/k70_tuner/k70ctl balanced\"\n" +
-                "Ver estado:\n" +
-                "su -c \"sh /data/adb/modules/k70_tuner/k70ctl status\"",
-                13, "#334033", 0, 0);
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        MonitorState.registerListener(refreshRunnable);
+        if (ConfigStore.isMonitorEnabled(this) && !MonitorState.serviceRunning) {
+            MonitorService.start(this);
+        }
+        if (updatesPanel != null) {
+            if (currentTab == 2) settingsPanel.onShown();
+            updatesPanel.onShown();
+        }
+        scheduleRefresh();
+        refreshUiNow();
+    }
 
-        // --- Updates card ---
-        LinearLayout updateCard = addCard(root, "Actualizaciones (GitHub Releases)");
-        addText(updateCard, "Version instalada: v" + appVersion(), 13, "#334033", 0, dp(6));
+    @Override
+    protected void onPause() {
+        resumed = false;
+        MonitorState.unregisterListener(refreshRunnable);
+        super.onPause();
+    }
 
-        updateButton = new Button(this);
-        updateButton.setText("Buscar actualizacion");
-        updateButton.setAllCaps(false);
-        updateButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                checkForUpdates();
-            }
-        });
-        updateCard.addView(updateButton, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        updateProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        updateProgress.setMax(100);
-        updateProgress.setVisibility(View.GONE);
-        updateCard.addView(updateProgress, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        updateStatus = new TextView(this);
-        updateStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        updateStatus.setTextColor(Color.parseColor("#5F6F5F"));
-        updateStatus.setPadding(0, dp(4), 0, dp(4));
-        updateStatus.setVisibility(View.GONE);
-        updateCard.addView(updateStatus);
-
-        addText(updateCard, "Descarga el APK desde GitHub Releases y lo instala con el instalador normal o directamente con Root (KernelSU). Repositorio: " + UpdateManager.UPDATE_GITHUB_REPO, 12, "#5F6F5F", dp(8), 0);
-
-        addText(root, "Cambios reversibles: desinstala el modulo KernelSU (restaura ajustes) o usa k70ctl restore. Desactivar el modulo LSPosed o desmarcar apps lo revierte al instante.", 12, "#5F6F5F", dp(4), dp(4));
-
-        scroll.addView(root);
-        setContentView(scroll);
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt("k70_tab", currentTab);
     }
 
     @Override
     protected void onDestroy() {
-        if (updateExecutor != null) {
-            updateExecutor.shutdownNow();
-        }
+        MonitorState.unregisterListener(refreshRunnable);
+        uiHandler.removeCallbacksAndMessages(null);
+        rootExecutor.shutdownNow();
+        if (updatesPanel != null) updatesPanel.shutdown();
         super.onDestroy();
     }
 
-    private String appVersion() {
-        try {
-            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return v == null ? "?" : v;
-        } catch (Exception e) {
-            return "?";
+    private void scheduleRefresh() {
+        if (refreshScheduled || !resumed) return;
+        refreshScheduled = true;
+        uiHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                refreshScheduled = false;
+                if (resumed) refreshUiNow();
+            }
+        }, 140L);
+    }
+
+    private void refreshUiNow() {
+        refreshHeader();
+        if (currentTab == 0 && dashboard != null) dashboard.refresh();
+        else if (currentTab == 1 && logPanel != null) logPanel.refresh();
+        else if (currentTab == 2 && settingsPanel != null) settingsPanel.refresh();
+    }
+
+    private void refreshHeader() {
+        if (ring == null) return;
+        MonitorState.Sample s = MonitorState.latestSample();
+        if (s != null) {
+            int color = s.batteryPct <= 15f ? ui.p.red
+                    : (s.batteryPct <= 30f ? ui.p.orange : ui.p.accent);
+            ring.setData(s.batteryPct, s.charging ? "cargando" : "bateria", color);
+        } else {
+            ring.setData(0f, "esperando", ui.p.accent);
+        }
+
+        boolean running = MonitorState.serviceRunning;
+        setChip(chipMonitor, running ? "Monitor activo" : "Monitor detenido",
+                running ? 0x3310B981 : 0x33EF4444, ui.p.headerChipText);
+
+        boolean perm = KsuController.hasWriteSecureSettings(this);
+        setChip(chipPerm, perm ? "Permiso OK" : "Permiso falta",
+                perm ? 0x3310B981 : 0x44F59E0B, ui.p.headerChipText);
+
+        KsuController.Status st = MonitorState.ksuStatus;
+        if (st != null && st.ok) {
+            setChip(chipKsu, "KSU: " + st.profile, 0x3310B981, ui.p.headerChipText);
+        } else {
+            setChip(chipKsu, "KSU: --", 0x33FFFFFF, ui.p.headerChipText);
+        }
+
+        if (s != null) {
+            String net = s.netType + " · " + (s.screenOn ? "pantalla on" : "pantalla off");
+            setChip(chipNet, "Red: " + net, 0x33FFFFFF, ui.p.headerChipText);
+        } else {
+            setChip(chipNet, "Red: --", 0x33FFFFFF, ui.p.headerChipText);
         }
     }
 
-    private void checkForUpdates() {
-        if (updateExecutor == null || updateExecutor.isShutdown()) return;
-        updateButton.setEnabled(false);
-        updateProgress.setIndeterminate(true);
-        updateProgress.setVisibility(View.VISIBLE);
-        updateStatus.setText("Buscando actualizaciones...");
-        updateStatus.setVisibility(View.VISIBLE);
-        updateExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    final UpdateManager.CheckResult result = UpdateManager.checkLatestRelease(
-                            MainActivity.this, UpdateManager.UPDATE_GITHUB_REPO);
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            updateButton.setEnabled(true);
-                            updateProgress.setIndeterminate(false);
-                            updateProgress.setVisibility(View.GONE);
-                            updateStatus.setVisibility(View.VISIBLE);
-                            if (result.updateAvailable) {
-                                updateStatus.setText("Nueva version disponible: " + result.release.tagName);
-                                showUpdateDialog(result.release);
-                            } else {
-                                updateStatus.setText("Ya tienes la ultima version (v" + result.currentVersion + ").");
-                            }
-                        }
-                    });
-                } catch (final Exception e) {
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            updateButton.setEnabled(true);
-                            updateProgress.setIndeterminate(false);
-                            updateProgress.setVisibility(View.GONE);
-                            updateStatus.setVisibility(View.VISIBLE);
-                            updateStatus.setText("No se pudo comprobar: " + safeMessage(e));
-                        }
-                    });
-                }
-            }
-        });
+    private void setChip(TextView chip, String text, int bg, int fg) {
+        if (chip == null) return;
+        if (!text.equals(chip.getText().toString())) chip.setText(text);
+        chip.setBackground(ui.rounded(bg, 20));
+        chip.setTextColor(fg);
     }
 
-    private void showUpdateDialog(final UpdateManager.ReleaseInfo release) {
-        String sizeMb = "";
-        if (release.apkSizeBytes > 0) {
-            sizeMb = String.format(Locale.US, " (%.2f MB)", release.apkSizeBytes / (1024.0 * 1024.0));
-        }
-        String msg = "Version nueva: " + release.tagName + sizeMb
-                + "\n\nNovedades:\n" + release.changelog;
+    // ------------------------------------------------------------------
+    // Acciones invocadas por los paneles
+    // ------------------------------------------------------------------
 
-        new AlertDialog.Builder(this)
-                .setTitle("Actualizacion disponible")
-                .setMessage(msg)
-                .setPositiveButton("Instalar con Root (KSU)", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        downloadAndInstall(release, true);
-                    }
-                })
-                .setNeutralButton("Instalador normal", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        downloadAndInstall(release, false);
-                    }
-                })
-                .setNegativeButton("Cancelar", null)
-                .show();
-    }
-
-    private void downloadAndInstall(final UpdateManager.ReleaseInfo release, final boolean useRoot) {
-        if (updateExecutor == null || updateExecutor.isShutdown()) return;
-        updateButton.setEnabled(false);
-        updateProgress.setIndeterminate(false);
-        updateProgress.setProgress(0);
-        updateProgress.setVisibility(View.VISIBLE);
-        updateStatus.setVisibility(View.VISIBLE);
-        updateStatus.setText("Descargando actualizacion: 0%");
-        updateExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    final File apkFile = UpdateManager.downloadApk(MainActivity.this,
-                            release.apkDownloadUrl, new UpdateManager.ProgressListener() {
-                                @Override
-                                public void onProgress(final int percent) {
-                                    runOnUiThread(new Runnable() {
-                                        @Override
-                                        public void run() {
-                                            updateProgress.setProgress(percent);
-                                            updateStatus.setText("Descargando actualizacion: " + percent + "%");
-                                        }
-                                    });
-                                }
-                            });
-
-                    if (useRoot) {
-                        runOnUiThread(new Runnable() {
-                            @Override
-                            public void run() {
-                                updateProgress.setIndeterminate(true);
-                                updateStatus.setText("Instalando con Root (KSU)... acepta el permiso si lo pide KernelSU.");
-                            }
-                        });
-                        String rootError = null;
-                        try {
-                            UpdateManager.installApkWithRoot(apkFile);
-                        } catch (Exception e) {
-                            rootError = safeMessage(e);
-                        }
-                        final String errorForUi = rootError;
-                        runOnUiThread(new Runnable() {
-                            @Override
-                            public void run() {
-                                updateButton.setEnabled(true);
-                                updateProgress.setIndeterminate(false);
-                                updateProgress.setVisibility(View.GONE);
-                                if (errorForUi == null) {
-                                    Toast.makeText(MainActivity.this,
-                                            "Actualizacion instalada. Cierra y abre la app.",
-                                            Toast.LENGTH_LONG).show();
-                                    updateStatus.setText("Actualizado a " + release.tagName
-                                            + ". Cierra y vuelve a abrir la app para usar la nueva version.");
-                                } else {
-                                    updateStatus.setText("Fallo la instalacion con Root: " + errorForUi
-                                            + ". Prueba el instalador normal.");
-                                }
-                            }
-                        });
-                    } else {
-                        runOnUiThread(new Runnable() {
-                            @Override
-                            public void run() {
-                                updateButton.setEnabled(true);
-                                updateProgress.setVisibility(View.GONE);
-                                try {
-                                    UpdateManager.installApkStandard(MainActivity.this, apkFile);
-                                    updateStatus.setText("Descarga completa. Abriendo instalador...");
-                                } catch (Exception e) {
-                                    updateStatus.setText("No se pudo abrir el instalador: " + safeMessage(e));
-                                }
-                            }
-                        });
-                    }
-                } catch (final Exception e) {
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            updateButton.setEnabled(true);
-                            updateProgress.setIndeterminate(false);
-                            updateProgress.setVisibility(View.GONE);
-                            updateStatus.setText("Error al actualizar: " + safeMessage(e));
-                        }
-                    });
-                }
-            }
-        });
-    }
-
-    private static String safeMessage(Throwable e) {
-        String message = e.getMessage();
-        return (message == null || message.trim().isEmpty()) ? e.getClass().getSimpleName() : message;
-    }
-
-    private int clampSec(int s) {
-        if (s < 15) return 15;
-        if (s > 300) return 300;
-        return s;
-    }
-
-    private int dp(int v) {
-        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
-    }
-
-    private void warnWriteOnce() {
-        if (writeWarned) return;
-        writeWarned = true;
-        Toast.makeText(this, "No se pudo escribir la configuracion del sistema (falta WRITE_SECURE_SETTINGS).", Toast.LENGTH_LONG).show();
-    }
-
-    private void notifyProvider() {
+    void notifyProvider() {
         try {
             getContentResolver().notifyChange(ConfigProvider.URI, null);
         } catch (Throwable ignored) {
         }
     }
 
-    private LinearLayout addCard(LinearLayout parent, String title) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        int p = dp(16);
-        card.setPadding(p, p, p, p);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.WHITE);
-        bg.setCornerRadius(dp(16));
-        bg.setStroke(Math.max(1, dp(1)), Color.parseColor("#DDE6DD"));
-        card.setBackground(bg);
-        card.setElevation(dp(1));
-
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(14);
-        parent.addView(card, lp);
-
-        TextView t = new TextView(this);
-        t.setText(title);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setTextColor(Color.parseColor("#1B5E20"));
-        t.setPadding(0, 0, 0, dp(8));
-        card.addView(t);
-        return card;
+    void warnWrite() {
+        if (writeWarned) return;
+        writeWarned = true;
+        Toast.makeText(this,
+                "No se pudo escribir la configuracion del sistema (falta WRITE_SECURE_SETTINGS). Pulsa \"Conceder permiso con Root\".",
+                Toast.LENGTH_LONG).show();
+        MonitorState.addLog(MonitorState.LEVEL_WARN, MonitorState.SRC_APP,
+                "Falta WRITE_SECURE_SETTINGS: los cambios quedan solo en la app hasta conceder el permiso");
     }
 
-    private void addSwitch(LinearLayout card, String title, String summary, final String key, boolean def) {
-        Switch sw = new Switch(this);
-        sw.setText(title);
-        sw.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        sw.setTextColor(Color.parseColor("#1F2A1F"));
-        sw.setChecked(ConfigStore.readBool(this, key, def));
-        sw.setPadding(0, dp(4), 0, dp(4));
-        sw.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (!ConfigStore.writeBool(MainActivity.this, key, isChecked)) {
-                warnWriteOnce();
+    void saveBoolSetting(String key, boolean value, String label) {
+        boolean ok = ConfigStore.writeBool(this, key, value);
+        if (!ok) warnWrite();
+        notifyProvider();
+        MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP,
+                label + ": " + (value ? "ON" : "OFF"));
+        refreshAfterSettingChange();
+    }
+
+    void saveIntSetting(String key, int value, String label) {
+        boolean ok = ConfigStore.writeInt(this, key, value);
+        if (!ok) warnWrite();
+        notifyProvider();
+        MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP, label);
+        refreshAfterSettingChange();
+    }
+
+    boolean saveStringSetting(String key, String value, String label) {
+        boolean ok = ConfigStore.writeString(this, key, value);
+        if (!ok) warnWrite();
+        notifyProvider();
+        MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP, label);
+        refreshAfterSettingChange();
+        return ok;
+    }
+
+    void refreshAfterSettingChange() {
+        notifyProvider();
+        if (dashboard != null) dashboard.refresh();
+        if (currentTab == 2 && settingsPanel != null) settingsPanel.refresh();
+        scheduleRefresh();
+    }
+
+    void setWakelockEnabledFromUi(boolean enabled) {
+        saveBoolSetting(ConfigStore.KEY_ENABLED, enabled,
+                enabled ? "Limite de wakelocks activado" : "Limite de wakelocks desactivado");
+        QuickTileService.refresh(this);
+    }
+
+    void applyPreset(int sec, String name) {
+        int clamped = ConfigStore.clampSeconds(sec);
+        boolean ok = ConfigStore.writeInt(this, ConfigStore.KEY_MAX_SEC, clamped);
+        ok &= ConfigStore.writeBool(this, ConfigStore.KEY_CLAMP, true);
+        ok &= ConfigStore.writeBool(this, ConfigStore.KEY_NOARG, true);
+        ok &= ConfigStore.writeBool(this, ConfigStore.KEY_TIMEOUT, true);
+        ok &= ConfigStore.writeBool(this, ConfigStore.KEY_SKIP_ESSENTIAL, true);
+        if (!ok) warnWrite();
+        notifyProvider();
+        MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP,
+                "Preset aplicado: " + name + " (" + clamped + " s)");
+        refreshAfterSettingChange();
+        Toast.makeText(this, "Preset " + name + ": maximo " + clamped + " s", Toast.LENGTH_SHORT).show();
+    }
+
+    void resetDefaults() {
+        boolean ok = ConfigStore.resetDefaults(this);
+        if (!ok) warnWrite();
+        notifyProvider();
+        MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP,
+                "Ajustes de wakelocks restablecidos a valores por defecto");
+        refreshAfterSettingChange();
+        Toast.makeText(this, "Valores por defecto restablecidos", Toast.LENGTH_SHORT).show();
+        QuickTileService.refresh(this);
+    }
+
+    void setMonitorEnabled(boolean enabled) {
+        ConfigStore.setMonitorEnabled(this, enabled);
+        if (enabled) {
+            MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP, "Monitor activado desde Ajustes");
+            MonitorService.start(this);
+        } else {
+            MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP, "Monitor desactivado desde Ajustes");
+            MonitorService.stop(this);
+        }
+        scheduleRefresh();
+        if (currentTab == 2) settingsPanel.refresh();
+    }
+
+    void grantPermissionWithRoot() {
+        rootExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final RootShell.Result r = KsuController.grantWriteSecureSettings(MainActivity.this);
+                final boolean ok = KsuController.hasWriteSecureSettings(MainActivity.this);
+                if (ok) {
+                    ConfigStore.syncLocalToGlobal(MainActivity.this);
+                }
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (ok) {
+                            writeWarned = false;
+                            MonitorState.addLog(MonitorState.LEVEL_OK, MonitorState.SRC_APP,
+                                    "WRITE_SECURE_SETTINGS concedido con Root y configuracion sincronizada");
+                            Toast.makeText(MainActivity.this, "Permiso concedido", Toast.LENGTH_SHORT).show();
+                        } else {
+                            String detail = r.timedOut ? "tiempo de espera agotado" : firstLine(r.output);
+                            if (detail.isEmpty()) detail = "codigo " + r.code;
+                            MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_APP,
+                                    "No se pudo conceder WRITE_SECURE_SETTINGS: " + detail);
+                            Toast.makeText(MainActivity.this,
+                                    "No se pudo conceder el permiso: " + detail, Toast.LENGTH_LONG).show();
+                        }
+                        notifyProvider();
+                        refreshAfterSettingChange();
+                    }
+                });
             }
-            notifyProvider();
         });
-        card.addView(sw);
-
-        TextView s = new TextView(this);
-        s.setText(summary);
-        s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        s.setTextColor(Color.parseColor("#5F6F5F"));
-        s.setPadding(dp(4), 0, 0, dp(6));
-        card.addView(s);
     }
 
-    private void addText(LinearLayout parent, String text, int sp, String colorHex, int top, int bottom) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        tv.setTextColor(Color.parseColor(colorHex));
-        tv.setLineSpacing(dp(2), 1.0f);
-        tv.setPadding(0, top, 0, bottom);
-        parent.addView(tv);
-    }
-
-    private void openLsposed() {
-        try {
-            Intent launch = getPackageManager().getLaunchIntentForPackage("org.lsposed.manager");
-            if (launch != null) {
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(launch);
-                return;
+    void refreshKsuAsync() {
+        if (rootExecutor.isShutdown()) return;
+        rootExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final KsuController.Status st = KsuController.fetchStatus();
+                MonitorState.ksuStatus = st;
+                if (st.ok) {
+                    if (!st.moduleVersion.isEmpty()) MonitorState.moduleVersion = st.moduleVersion;
+                    if (st.moduleVersionCode != 0) MonitorState.moduleVersionCode = st.moduleVersionCode;
+                    if (!st.updateJson.isEmpty()) MonitorState.moduleUpdateJson = st.updateJson;
+                }
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (st.ok) {
+                            MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_KSU,
+                                    "Estado KernelSU actualizado: perfil " + st.profile);
+                        } else {
+                            MonitorState.addLog(MonitorState.LEVEL_WARN, MonitorState.SRC_KSU,
+                                    "Sin estado KernelSU: " + (st.error.isEmpty() ? "sin respuesta" : st.error));
+                        }
+                        refreshAfterSettingChange();
+                    }
+                });
             }
-        } catch (Throwable ignored) {
+        });
+    }
+
+    void applyKsuProfile(final String profile) {
+        final String p = "battery".equals(profile) ? "battery" : "balanced";
+        rootExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP,
+                        "Aplicando perfil KernelSU: " + p + "...");
+                final RootShell.Result r = KsuController.applyProfile(p);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (r.timedOut) {
+                            MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_APP,
+                                    "Perfil " + p + ": tiempo de espera agotado con Root");
+                            Toast.makeText(MainActivity.this, "Root no respondio a tiempo", Toast.LENGTH_LONG).show();
+                        } else if (r.code != 0 && !r.output.contains("Perfil")) {
+                            String detail = firstLine(r.output);
+                            MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_APP,
+                                    "Perfil " + p + " fallo: " + (detail.isEmpty() ? "codigo " + r.code : detail));
+                            Toast.makeText(MainActivity.this,
+                                    "No se pudo aplicar el perfil: " + (detail.isEmpty() ? "codigo " + r.code : detail),
+                                    Toast.LENGTH_LONG).show();
+                        } else {
+                            MonitorState.addLog(MonitorState.LEVEL_OK, MonitorState.SRC_APP,
+                                    "Perfil KernelSU aplicado: " + p);
+                            Toast.makeText(MainActivity.this,
+                                    "Perfil " + p + " aplicado", Toast.LENGTH_SHORT).show();
+                            if (KsuController.hasWriteSecureSettings(MainActivity.this)) {
+                                ConfigStore.syncLocalToGlobal(MainActivity.this);
+                            }
+                        }
+                        refreshKsuAsync();
+                    }
+                });
+            }
+        });
+    }
+
+    void restoreKsu() {
+        rootExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP,
+                        "Restaurando ajustes originales de KernelSU...");
+                final RootShell.Result r = KsuController.restore();
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (r.timedOut) {
+                            MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_APP,
+                                    "Restaurar: tiempo de espera agotado con Root");
+                            Toast.makeText(MainActivity.this, "Root no respondio a tiempo", Toast.LENGTH_LONG).show();
+                        } else if (r.code != 0 && !r.output.contains("restaurado")) {
+                            String detail = firstLine(r.output);
+                            MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_APP,
+                                    "Restaurar fallo: " + (detail.isEmpty() ? "codigo " + r.code : detail));
+                            Toast.makeText(MainActivity.this,
+                                    "No se pudo restaurar: " + (detail.isEmpty() ? "codigo " + r.code : detail),
+                                    Toast.LENGTH_LONG).show();
+                        } else {
+                            MonitorState.addLog(MonitorState.LEVEL_OK, MonitorState.SRC_APP,
+                                    "Ajustes originales restaurados (reinicia para aplicar qdisc/sysctl al 100%)");
+                            Toast.makeText(MainActivity.this,
+                                    "Estado original restaurado. Reinicia para aplicar qdisc/sysctl al 100%.",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                        refreshKsuAsync();
+                    }
+                });
+            }
+        });
+    }
+
+    void forceApplyNow() {
+        rootExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                ConfigStore.syncLocalToGlobal(MainActivity.this);
+                MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP,
+                        "Aplicar ahora: reiniciando apps del alcance de LSPosed...");
+                final List<String> stopped = KsuController.forceStopScopeApps(MainActivity.this);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (stopped.isEmpty()) {
+                            MonitorState.addLog(MonitorState.LEVEL_WARN, MonitorState.SRC_APP,
+                                    "Aplicar ahora: no se pudo reiniciar ninguna app (revisa Root y que las apps esten instaladas)");
+                            Toast.makeText(MainActivity.this,
+                                    "No se pudo reiniciar ninguna app. Revisa Root/KernelSU.", Toast.LENGTH_LONG).show();
+                        } else {
+                            StringBuilder names = new StringBuilder();
+                            for (int i = 0; i < stopped.size() && i < 6; i++) {
+                                if (i > 0) names.append(", ");
+                                names.append(shortPkg(stopped.get(i)));
+                            }
+                            if (stopped.size() > 6) names.append("...");
+                            MonitorState.addLog(MonitorState.LEVEL_OK, MonitorState.SRC_APP,
+                                    "Aplicar ahora: " + stopped.size() + " app(s) reiniciada(s): " + names);
+                            Toast.makeText(MainActivity.this,
+                                    "Configuracion aplicada: " + stopped.size() + " app(s) reiniciada(s)",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                        notifyProvider();
+                        refreshAfterSettingChange();
+                    }
+                });
+            }
+        });
+    }
+
+    private static String shortPkg(String pkg) {
+        if (pkg == null) return "?";
+        int dot = pkg.lastIndexOf('.');
+        return dot >= 0 && pkg.length() - dot > 1 ? pkg.substring(dot + 1) : pkg;
+    }
+
+    private static String firstLine(String text) {
+        if (text == null) return "";
+        for (String line : text.split("\n")) {
+            String s = line.trim();
+            if (!s.isEmpty()) return s.length() > 160 ? s.substring(0, 160) : s;
         }
-        try {
-            Intent secret = new Intent("android.telephony.action.SECRET_CODE");
-            secret.setData(Uri.parse("android_secret_code://5776733"));
-            secret.setPackage("android");
-            sendBroadcast(secret);
-            Toast.makeText(this, "Solicitud enviada a LSPosed. Si no se abre, usa el boton Accion del modulo LSPosed en KernelSU o instala su gestor.", Toast.LENGTH_LONG).show();
-        } catch (Throwable t) {
-            Toast.makeText(this, "No se pudo abrir LSPosed desde aqui. Abre su gestor o usa el boton Accion en KernelSU.", Toast.LENGTH_LONG).show();
-        }
+        return "";
     }
 }

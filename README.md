@@ -3,14 +3,26 @@
 Modulo combinado **KernelSU + LSPosed** para el **Redmi K70 (`vermeer`)** en Android 17 / HyperOS 4.0.
 Objetivo: mejorar bateria y estabilidad de WiFi/datos sin romper telefono, sin forzar 5 GHz y sin tocar las SIMs.
 
+Version actual: **app / modulo LSPosed v1.1.0 (versionCode 8)** y **modulo KernelSU v1.0.2 (versionCode 102)**.
+
 ## Componentes
 
 ### 1. App / modulo LSPosed (`com.k70ace.tuner`)
-- Limita los `PARTIAL_WAKE_LOCK` de las apps incluidas en el alcance de LSPosed (`Facebook`, `Messenger`, `Instagram`, `TikTok` por defecto; se pueden anadir mas).
-- Convierte `acquire()` en `acquire(maximo)` y recorta timeouts mayores que el maximo configurado (15..300 s, por defecto 60 s).
-- Respeta wakelocks criticos (llamadas, VoIP, audio, telefono, GPS, WiFi, Bluetooth, camara, etc.).
-- La configuracion se comparte entre la app y las apps enganchadas mediante `Settings.Global` (`k70_tuner_*`), porque en Android 17 las apps en alcance no pueden consultar el `ContentProvider` del modulo.
-- **Actualizador integrado via GitHub Releases** (`Koladeace/k70-AceTuner`): boton *Buscar actualizacion*, novedades del release e instalacion con el **instalador normal** o directamente con **Root (KernelSU)**.
+
+Interfaz renovada con tema claro/oscuro (sigue el modo del sistema), cabecera con estado en vivo (bateria en anillo, monitor, permiso, perfil KernelSU y red) y 4 pestanas:
+
+- **Panel**: resumen con bateria, temperatura, CPU, RAM, red y pantalla; **graficos en tiempo real** de los ultimos 10 min (muestreo cada 2 s) de bateria %, temperatura, CPU %, RAM % y red (descarga/subida); tarjeta de wakelocks con interruptor general y ultimos recortes; tarjeta **KernelSU real** (`k70ctl status`: perfil, qdisc, sysctl, ajustes globales) con botones `balanced`, `battery`, `Restaurar` y `Actualizar`; acciones rapidas (**Aplicar ahora**, **Conceder permiso con Root**).
+- **Registro**: log en tiempo real con filtros (Todos, Wakelock, KSU, Red, Sistema), auto-scroll, copiar, compartir y limpiar.
+- **Ajustes**: interruptores de wakelocks, presets rapidos (30/60/120 s), duracion maxima 15..300 s, **Solo pantalla apagada**, **Excluir procesos auxiliares** (por defecto), etiquetas protegidas editables (Conservador/Estricto/personalizado), **configuracion por app** (maximo propio o eximir), diagnostico (permiso, modulo, LSPosed, monitor, ultimos recortes), monitor en tiempo real y accesos a bateria sin restricciones / Autostart de HyperOS.
+- **Updates**: actualizador via GitHub Releases con verificacion **SHA-256** (campo `digest` de la API), **firma y version** antes de instalar, cancelar descarga, limpiar cache y auto-check al abrir la app (limitado en frecuencia). Instalacion con **Root (KernelSU)** o **instalador normal**.
+
+Comportamiento del modulo LSPosed:
+- Limita los `PARTIAL_WAKE_LOCK` de las apps incluidas en el alcance de LSPosed (por defecto Facebook, Messenger, Instagram y TikTok; se pueden anadir mas desde LSPosed o con reglas por app en la app).
+- Convierte `acquire()` en `acquire(maximo)` y recorta timeouts mayores que el maximo configurado; tambien limita `acquire(0)` / timeouts sin limite.
+- Respeta wakelocks criticos (llamadas, VoIP, audio, telefono, GPS, WiFi, Bluetooth, camara, etc.) y procesos auxiliares si la opcion esta activa.
+- La configuracion se comparte entre la app y las apps enganchadas mediante `Settings.Global` (`k70_tuner_*`), porque en Android 17 las apps en alcance no pueden consultar el `ContentProvider` del modulo. Un `ContentObserver` invalida la cache al instante al cambiar un ajuste.
+- **Aplicar ahora** fuerza el cierre de las apps del alcance (y las de reglas por app) para que lean la configuracion nueva al arrancar; HyperOS las reabrira cuando las uses.
+- **Quick Settings Tile** ("K70 Limite") para activar/desactivar el limite de wakelocks desde la barra de ajustes rapidos.
 
 ### 2. Modulo KernelSU (`k70_tuner`)
 - Aplica `fq_codel` en `wlan0`, `rmnet_data0` y `rmnet_data1`.
@@ -19,22 +31,36 @@ Objetivo: mejorar bateria y estabilidad de WiFi/datos sin romper telefono, sin f
 - No cambia AOD, refresco de 120 Hz, DNS privado ni SIMs.
 - Perfil `battery` manual: apaga AOD y limita el refresco a 60 Hz.
 - Respaldos en `/data/adb/k70-tuner/` (`orig.settings`, `orig.sysctl`); se restauran con `k70ctl restore` o al desinstalar el modulo.
-- **Canal de actualizacion KernelSU** mediante `updateJson` en `module.prop` (`update.json` en este repositorio).
+- Canal de actualizacion KernelSU mediante `updateJson` en `module.prop` (`update.json` en este repositorio).
+
+## Monitor en tiempo real y HyperOS
+
+HyperOS mata procesos de apps en segundo plano con frecuencia. Para que el monitor y el registro en tiempo real sobrevivan:
+
+- **Servicio en primer plano** (`MonitorService`) con notificacion persistente y `START_STICKY`; el sistema lo reinicia si lo mata.
+- **Arranque automatico** (`BootReceiver` para `BOOT_COMPLETED` y `MY_PACKAGE_REPLACED`).
+- **Registro persistente** en archivo rotativo (`monitor.log`): al reiniciarse el proceso recarga el historial y anota el aviso de reinicio.
+- **Heartbeat** cada 60 s y deteccion de cierres/reinicios (log "Monitor reiniciado tras cierre del proceso").
+- Recomendado en HyperOS: en *Ajustes > Aplicaciones > K70 Ace Tuner* activa **Autostart** y **Ahorro de bateria: sin restricciones** (hay botones directos en la pestana Ajustes). Acepta tambien el permiso de **notificaciones**.
+- El monitor muestrea bateria/temperatura/CPU/RAM/red/pantalla cada ~2 s y consulta Root cada ~6 s para leer `logcat` de LSPosed, `tuner.log` y `module.prop`; `k70ctl status` se consulta cada ~20 s.
 
 ## Instalacion
 
 1. Instala el zip del modulo KernelSU desde KernelSU Manager (o `ksud module install`).
-2. Instala el APK de la app.
-3. Concede el permiso necesario para escribir la configuracion:
+2. Instala el APK de la app `K70Tuner-v1.1.0.apk`.
+3. Abre la app y pulsa **Conceder permiso con Root** (o ejecuta):
    ```sh
    su -c "pm grant com.k70ace.tuner android.permission.WRITE_SECURE_SETTINGS"
    ```
-4. Activa el modulo en LSPosed y marca las apps de su alcance. Fuerza el cierre de esas apps o reinicia.
+4. Acepta el permiso de notificaciones y activa Autostart / bateria sin restricciones en HyperOS.
+5. Activa el modulo en LSPosed y marca las apps de su alcance. Fuerza el cierre de esas apps, usa **Aplicar ahora** o reinicia.
 
 ## Uso
 
-- Abre **K70 Ace Tuner** para cambiar el limite de wakelocks y los interruptores. Los ajustes se aplican en hasta 60 s o al forzar el cierre de la app.
-- Estado del modulo KernelSU:
+- **Panel**: consulta graficos y estado en vivo; aplica perfiles KernelSU o reinicia las apps del alcance con **Aplicar ahora**.
+- **Registro**: revisa lo que hace el sistema en tiempo real (wakelocks recortados por LSPosed, eventos KernelSU, red, pantalla, bateria, cierres de HyperOS). Filtra por Wakelock, KSU, Red o Sistema.
+- **Ajustes**: activa/desactiva el limite, elige preset de duracion, activa "Solo pantalla apagada" o "Excluir procesos auxiliares", edita etiquetas protegidas y reglas por app, y revisa el diagnostico (copiable).
+- Estado del modulo KernelSU por consola:
   ```sh
   su -c "sh /data/adb/modules/k70_tuner/k70ctl status"
   ```
@@ -50,10 +76,10 @@ Objetivo: mejorar bateria y estabilidad de WiFi/datos sin romper telefono, sin f
 
 ## Canal de actualizaciones
 
-- **App**: *K70 Ace Tuner > Actualizaciones > Buscar actualizacion*. Consulta `https://api.github.com/repos/Koladeace/k70-AceTuner/releases/latest` y descarga el primer asset `.apk`.
+- **App**: pestana *Updates* -> *Buscar actualizacion* (o auto-check al abrir). Consulta `https://api.github.com/repos/Koladeace/k70-AceTuner/releases/latest`, descarga el primer asset `.apk`, verifica SHA-256 (`digest`), firma y `versionCode` mayor, y luego instala con Root o con el instalador normal.
 - **Modulo KernelSU**: KernelSU Manager lee `updateJson` de `module.prop` (`https://raw.githubusercontent.com/Koladeace/k70-AceTuner/main/update.json`) y consulta `update.json`.
 - El repositorio `Koladeace/k70-AceTuner` debe ser publico: el telefono consulta GitHub sin sesion. Si la busqueda responde `404`, comprueba que el repositorio y su Release sean visibles sin iniciar sesion (`https://api.github.com/repos/Koladeace/k70-AceTuner/releases/latest`).
-- Tras actualizar con Root se intenta volver a conceder `WRITE_SECURE_SETTINGS`. Si se instalo con el instalador normal y el permiso se pierde, ejecuta de nuevo el `pm grant`.
+- Tras actualizar con Root se intenta volver a conceder `WRITE_SECURE_SETTINGS` y sincronizar la configuracion. Si se instalo con el instalador normal y el permiso se pierde, concede de nuevo el permiso.
 - Si reinstalas la app desde cero, vuelve a conceder el permiso.
 
 ## Publicar una nueva version
@@ -67,10 +93,10 @@ Requisitos: Android SDK build-tools 36.0.0, platform android-36, JDK 21, Python,
    powershell -ExecutionPolicy Bypass -File .\build-apk.ps1
    powershell -ExecutionPolicy Bypass -File .\build-ksu.ps1
    ```
-4. Actualiza `CHANGELOG.md`, haz commit/push y publica el release con el tag de la version de la app:
+4. Actualiza `README.md` y `CHANGELOG.md`, haz commit/push y publica el release con el tag de la version de la app:
    ```powershell
-   gh release create v1.0.6 --repo Koladeace/k70-AceTuner --title "K70 Ace Tuner v1.0.6" --notes-file CHANGELOG.md `
-     "build\K70Tuner-v1.0.6.apk" "build\K70-Ace-Tuner-v1.0.2.zip"
+   gh release create v1.1.0 --repo Koladeace/k70-AceTuner --title "K70 Ace Tuner v1.1.0" --notes-file CHANGELOG.md `
+     "build\K70Tuner-v1.1.0.apk" "build\K70-Ace-Tuner-v1.0.2.zip"
    ```
    El actualizador de la app toma el primer asset `.apk` del release mas reciente.
 
@@ -78,4 +104,4 @@ Requisitos: Android SDK build-tools 36.0.0, platform android-36, JDK 21, Python,
 
 - KernelSU: desinstala el modulo desde KernelSU Manager (ejecuta `uninstall.sh` y restaura los ajustes) o usa `k70ctl restore`.
 - LSPosed: desactiva el modulo, quita apps de su alcance o desinstala la app.
-- El desinstalador del modulo tambien elimina `/data/adb/k70-tuner`.
+- Monitor: desactivalo en *Ajustes > Monitor en tiempo real* o desinstala la app; el archivo de log esta en `files/monitor.log` (se borra con la app).

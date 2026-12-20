@@ -1,0 +1,492 @@
+package com.k70ace.tuner;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Looper;
+
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** Servicio en primer plano que muestrea el sistema y alimenta el registro/graficos en tiempo real. */
+public class MonitorService extends Service {
+    static final String CHANNEL_ID = "k70_monitor";
+    static final int NOTIF_ID = 7001;
+
+    private HandlerThread bgThread;
+    private Handler bgHandler;
+    private Handler mainHandler;
+    private ExecutorService rootExecutor;
+    private SystemSampler sampler;
+    private volatile boolean active = false;
+    private boolean foregroundStarted = false;
+
+    private final AtomicBoolean rootPollBusy = new AtomicBoolean(false);
+    private final AtomicBoolean ksuBusy = new AtomicBoolean(false);
+    private final LinkedHashSet<String> seenLsp = new LinkedHashSet<>();
+    private final LinkedHashSet<String> seenTuner = new LinkedHashSet<>();
+    private boolean firstRootPoll = true;
+    private boolean ksuFirstOkLogged = false;
+    private boolean ksuErrorLogged = false;
+    private String lastKsuError = "";
+    private String lastProfile = "";
+    private String lastNetType = null;
+    private Boolean lastScreen = null;
+    private Boolean lastCharging = null;
+    private long lastLowBatteryLog = 0L;
+    private long lastTempWarnLog = 0L;
+    private int tickCount = 0;
+    private boolean loopStarted = false;
+
+    static void start(Context context) {
+        try {
+            Intent i = new Intent(context, MonitorService.class);
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i);
+            else context.startService(i);
+        } catch (Throwable t) {
+            MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_MONITOR,
+                    "No se pudo iniciar el monitor: " + t);
+        }
+    }
+
+    static void stop(Context context) {
+        try {
+            context.stopService(new Intent(context, MonitorService.class));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        LogFile.init(this);
+        if (MonitorState.logSnapshot().isEmpty()) {
+            List<MonitorState.LogEntry> history = LogFile.loadTail(180);
+            MonitorState.seedLogs(history);
+        }
+        mainHandler = new Handler(Looper.getMainLooper());
+        bgThread = new HandlerThread("k70-monitor");
+        bgThread.start();
+        bgHandler = new Handler(bgThread.getLooper());
+        rootExecutor = Executors.newSingleThreadExecutor();
+        sampler = new SystemSampler(this);
+        active = true;
+        createChannel();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        ensureNotification();
+        boolean already = MonitorState.serviceRunning;
+        MonitorState.serviceRunning = true;
+        if (!already) {
+            long now = System.currentTimeMillis();
+            long lastSeen = ConfigStore.prefs(this).getLong(ConfigStore.KEY_MONITOR_LAST_SEEN, 0L);
+            if (lastSeen > 0 && now - lastSeen > 15000L && now - lastSeen < 24L * 3600L * 1000L) {
+                MonitorState.addLog(MonitorState.LEVEL_WARN, MonitorState.SRC_MONITOR,
+                        "Monitor reiniciado tras cierre del proceso (HyperOS / ahorro de bateria)");
+            } else if (lastSeen == 0L) {
+                MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_MONITOR,
+                        "Monitor en tiempo real iniciado");
+            } else {
+                MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_MONITOR,
+                        "Monitor en tiempo real activo");
+            }
+            ConfigStore.prefs(this).edit().putLong(ConfigStore.KEY_MONITOR_LAST_SEEN, now).apply();
+            startLoop();
+        }
+        return START_STICKY;
+    }
+
+    private void startLoop() {
+        if (loopStarted) return;
+        loopStarted = true;
+        bgHandler.removeCallbacks(tickRunnable);
+        bgHandler.post(tickRunnable);
+    }
+
+    private final Runnable tickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!active) return;
+            try {
+                doTick();
+            } catch (Throwable t) {
+                MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_MONITOR,
+                        "Error en el monitor: " + t);
+            }
+            if (active && bgHandler != null) bgHandler.postDelayed(this, 2000L);
+        }
+    };
+
+    private void doTick() {
+        tickCount++;
+        MonitorState.Sample s = sampler.sample();
+        MonitorState.addSample(s);
+        detectChanges(s);
+
+        if (tickCount % 2 == 0 || tickCount == 1) {
+            updateNotification(s);
+        }
+        if (tickCount % 30 == 0) {
+            saveHeartbeat();
+            MonitorState.lastHeartbeatAt = System.currentTimeMillis();
+            MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_MONITOR, heartbeatText(s));
+        }
+        if ((tickCount == 2 || tickCount % 3 == 0) && rootPollBusy.compareAndSet(false, true)) {
+            rootExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        pollRoot();
+                    } catch (Throwable ignored) {
+                    } finally {
+                        rootPollBusy.set(false);
+                    }
+                }
+            });
+        }
+        if ((tickCount == 1 || tickCount % 10 == 0) && ksuBusy.compareAndSet(false, true)) {
+            rootExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        refreshKsu();
+                    } catch (Throwable ignored) {
+                    } finally {
+                        ksuBusy.set(false);
+                    }
+                }
+            });
+        }
+    }
+
+    private void detectChanges(MonitorState.Sample s) {
+        if (lastScreen == null) {
+            lastScreen = s.screenOn;
+            MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_SYSTEM,
+                    "Pantalla " + (s.screenOn ? "encendida" : "apagada") + " al iniciar monitor");
+        } else if (lastScreen != s.screenOn) {
+            lastScreen = s.screenOn;
+            MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_SYSTEM,
+                    "Pantalla " + (s.screenOn ? "encendida" : "apagada"));
+        }
+
+        if (lastNetType == null) {
+            lastNetType = s.netType;
+            MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_NETWORK, "Red activa: " + s.netType);
+        } else if (!lastNetType.equals(s.netType)) {
+            MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_NETWORK,
+                    "Red: " + lastNetType + " -> " + s.netType);
+            lastNetType = s.netType;
+        }
+
+        if (lastCharging == null) {
+            lastCharging = s.charging;
+        } else if (lastCharging != s.charging) {
+            lastCharging = s.charging;
+            MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_SYSTEM,
+                    s.charging ? "Cargador conectado (" + Math.round(s.batteryPct) + "%)"
+                            : "Cargador desconectado (" + Math.round(s.batteryPct) + "%)");
+        }
+
+        long now = System.currentTimeMillis();
+        if (!s.charging && s.batteryPct <= 15f && now - lastLowBatteryLog > 10L * 60L * 1000L) {
+            lastLowBatteryLog = now;
+            MonitorState.addLog(MonitorState.LEVEL_WARN, MonitorState.SRC_SYSTEM,
+                    "Bateria baja: " + Math.round(s.batteryPct) + "%");
+        }
+        if (s.batteryTempC >= 42f && now - lastTempWarnLog > 5L * 60L * 1000L) {
+            lastTempWarnLog = now;
+            MonitorState.addLog(MonitorState.LEVEL_WARN, MonitorState.SRC_SYSTEM,
+                    String.format(Locale.US, "Temperatura alta de bateria: %.1f C", s.batteryTempC));
+        }
+    }
+
+    private String heartbeatText(MonitorState.Sample s) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Latido: bateria ").append(Math.round(s.batteryPct)).append('%');
+        sb.append(" · ").append(String.format(Locale.US, "%.1f C", s.batteryTempC));
+        sb.append(" · CPU ").append(s.cpuPct >= 0 ? Math.round(s.cpuPct) + "%" : "--");
+        sb.append(" · RAM ").append(Math.round(s.memPct)).append('%');
+        sb.append(" · red ↓").append(formatRate(s.netRxKBps)).append(" ↑").append(formatRate(s.netTxKBps));
+        if (MonitorState.ksuStatus != null && MonitorState.ksuStatus.ok) {
+            sb.append(" · perfil ").append(MonitorState.ksuStatus.profile);
+        }
+        return sb.toString();
+    }
+
+    private static String formatRate(float kb) {
+        if (kb >= 1024f) return String.format(Locale.US, "%.1f MB/s", kb / 1024f);
+        return String.format(Locale.US, "%.0f KB/s", kb);
+    }
+
+    private void pollRoot() {
+        KsuController.RootInfo info = KsuController.pollRootInfo();
+        if (!info.ok) {
+            return;
+        }
+        if (info.moduleProp != null && !info.moduleProp.isEmpty()) {
+            applyModuleProp(info.moduleProp);
+        }
+        for (String line : info.lspLines) {
+            boolean fresh = remember(seenLsp, line);
+            if (firstRootPoll) {
+                noteHookPackage(line);
+            } else if (fresh) {
+                handleLspLine(line);
+            }
+        }
+        for (String line : info.tunerLines) {
+            boolean fresh = remember(seenTuner, line);
+            if (!firstRootPoll && fresh) {
+                String msg = line;
+                String[] parts = line.split(" ", 3);
+                if (parts.length == 3 && parts[0].length() == 10 && parts[0].charAt(4) == '-') msg = parts[2];
+                MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_KSU, msg);
+            }
+        }
+        firstRootPoll = false;
+    }
+
+    private static boolean remember(LinkedHashSet<String> set, String line) {
+        if (set.contains(line)) return false;
+        set.add(line);
+        if (set.size() > 400) {
+            Iterator<String> it = set.iterator();
+            if (it.hasNext()) {
+                it.next();
+                it.remove();
+            }
+        }
+        return true;
+    }
+
+    private void applyModuleProp(String prop) {
+        String version = "";
+        int code = 0;
+        String updateJson = "";
+        for (String line : prop.split("\n")) {
+            String s = line.trim();
+            if (s.startsWith("version=")) version = s.substring(8).trim();
+            else if (s.startsWith("versionCode=")) {
+                try {
+                    code = Integer.parseInt(s.substring(12).trim());
+                } catch (NumberFormatException ignored) {
+                }
+            } else if (s.startsWith("updateJson=")) updateJson = s.substring(11).trim();
+        }
+        if (!version.isEmpty() && !version.equals(MonitorState.moduleVersion)) {
+            boolean had = !MonitorState.moduleVersion.isEmpty();
+            MonitorState.moduleVersion = version;
+            MonitorState.moduleVersionCode = code;
+            if (had) {
+                MonitorState.addLog(MonitorState.LEVEL_OK, MonitorState.SRC_KSU,
+                        "Modulo KernelSU actualizado a v" + version + " (" + code + ")");
+            }
+        }
+        if (code != 0) MonitorState.moduleVersionCode = code;
+        if (updateJson != null) MonitorState.moduleUpdateJson = updateJson;
+    }
+
+    private void noteHookPackage(String line) {
+        String pkg = parseHookPackage(line);
+        if (pkg != null && !pkg.isEmpty()) {
+            MonitorState.noteHookedPackage(pkg);
+        }
+    }
+
+    private static String parseHookPackage(String line) {
+        int idx = line.indexOf("hooks instalados en ");
+        if (idx < 0) return null;
+        String rest = line.substring(idx + "hooks instalados en ".length()).trim();
+        int sp = rest.indexOf(' ');
+        String pkg = sp > 0 ? rest.substring(0, sp) : rest;
+        pkg = pkg.replace("(", "").trim();
+        return pkg;
+    }
+
+    private void handleLspLine(String line) {
+        String msg = line;
+        int idx = line.lastIndexOf("K70Tuner:");
+        if (idx >= 0) {
+            msg = line.substring(idx + "K70Tuner:".length()).trim();
+        } else {
+            idx = line.lastIndexOf("K70Tuner");
+            if (idx >= 0) msg = line.substring(idx + "K70Tuner".length()).trim();
+        }
+        if (msg.startsWith(":")) msg = msg.substring(1).trim();
+        String level = MonitorState.LEVEL_INFO;
+        String lower = msg.toLowerCase(Locale.ROOT);
+        if (lower.contains("hooks instalados en ")) {
+            level = MonitorState.LEVEL_OK;
+            noteHookPackage(msg);
+        } else if (lower.contains("error") || lower.contains("fallo") || lower.contains("no se pudo")) {
+            level = MonitorState.LEVEL_ERROR;
+        } else if (lower.contains("no se encontro")) {
+            level = MonitorState.LEVEL_WARN;
+        } else if (lower.contains("auxiliar omitido")) {
+            level = MonitorState.LEVEL_DEBUG;
+        }
+        MonitorState.addLog(level, MonitorState.SRC_WAKELOCK, msg);
+    }
+
+    private void refreshKsu() {
+        KsuController.Status st = KsuController.fetchStatus();
+        MonitorState.ksuStatus = st;
+        if (st.ok) {
+            ksuErrorLogged = false;
+            lastKsuError = "";
+            applyModuleProp(st.moduleVersion.isEmpty() ? "" : "version=" + st.moduleVersion
+                    + "\nversionCode=" + st.moduleVersionCode + "\nupdateJson=" + st.updateJson);
+            if (!ksuFirstOkLogged) {
+                ksuFirstOkLogged = true;
+                MonitorState.addLog(MonitorState.LEVEL_OK, MonitorState.SRC_KSU,
+                        "Modulo KernelSU activo: perfil " + st.profile
+                                + (st.moduleVersion.isEmpty() ? "" : " · v" + st.moduleVersion));
+            }
+            if (!lastProfile.isEmpty() && !lastProfile.equals(st.profile)) {
+                MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_KSU,
+                        "Perfil KernelSU: " + lastProfile + " -> " + st.profile);
+            }
+            lastProfile = st.profile;
+        } else {
+            String err = st.error == null ? "sin respuesta" : st.error;
+            if (!ksuFirstOkLogged || !err.equals(lastKsuError)) {
+                ksuErrorLogged = true;
+                lastKsuError = err;
+                MonitorState.addLog(MonitorState.LEVEL_WARN, MonitorState.SRC_KSU,
+                        "Sin estado KernelSU: " + err);
+            }
+        }
+    }
+
+    private void saveHeartbeat() {
+        ConfigStore.prefs(this).edit()
+                .putLong(ConfigStore.KEY_MONITOR_LAST_SEEN, System.currentTimeMillis()).apply();
+    }
+
+    private void createChannel() {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "Monitor en tiempo real",
+                NotificationManager.IMPORTANCE_LOW);
+        ch.setDescription("Muestreo de bateria, CPU, RAM, red, wakelocks y modulo KernelSU");
+        ch.setShowBadge(false);
+        ch.setSound(null, null);
+        ch.enableVibration(false);
+        nm.createNotificationChannel(ch);
+    }
+
+    private void ensureNotification() {
+        if (foregroundStarted) return;
+        try {
+            Notification n = buildNotification(MonitorState.latestSample());
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(NOTIF_ID, n);
+            }
+            foregroundStarted = true;
+        } catch (Throwable t) {
+            MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_MONITOR,
+                    "No se pudo mostrar la notificacion del monitor: " + t);
+        }
+    }
+
+    private void updateNotification(MonitorState.Sample s) {
+        if (!foregroundStarted) return;
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) nm.notify(NOTIF_ID, buildNotification(s));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private Notification buildNotification(MonitorState.Sample s) {
+        String text = "Iniciando muestreo...";
+        if (s != null) {
+            StringBuilder sb = new StringBuilder();
+            sb.append("Bat ").append(Math.round(s.batteryPct)).append("% · ")
+                    .append(String.format(Locale.US, "%.1f C", s.batteryTempC));
+            sb.append(" · CPU ").append(s.cpuPct >= 0 ? Math.round(s.cpuPct) + "%" : "--");
+            sb.append(" · RAM ").append(Math.round(s.memPct)).append("%");
+            sb.append(" · ").append(s.netType);
+            KsuController.Status st = MonitorState.ksuStatus;
+            if (st != null && st.ok) sb.append(" · ").append(st.profile);
+            text = sb.toString();
+        }
+        Intent open = new Intent(this, MainActivity.class);
+        open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) piFlags |= PendingIntent.FLAG_IMMUTABLE;
+        PendingIntent pi = PendingIntent.getActivity(this, 0, open, piFlags);
+        Notification.Builder b = new Notification.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_monitor)
+                .setContentTitle("K70 Ace Tuner · monitoreando")
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text
+                        + "\nAbre la app para ver graficos y registro en tiempo real."))
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setContentIntent(pi)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setColor(0xFF10B981);
+        return b.build();
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        saveHeartbeat();
+        MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_MONITOR,
+                "App retirada de recientes; el monitor continua en segundo plano");
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
+    public void onDestroy() {
+        active = false;
+        boolean enabled = ConfigStore.isMonitorEnabled(this);
+        if (enabled) {
+            saveHeartbeat();
+            MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_MONITOR,
+                    "Servicio destruido por el sistema; START_STICKY intentara reiniciarlo");
+        } else {
+            ConfigStore.prefs(this).edit().putLong(ConfigStore.KEY_MONITOR_LAST_SEEN, 0L).apply();
+            MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_MONITOR,
+                    "Monitor detenido por el usuario");
+        }
+        MonitorState.serviceRunning = false;
+        MonitorState.notifyListeners();
+        if (bgHandler != null) bgHandler.removeCallbacksAndMessages(null);
+        if (rootExecutor != null) rootExecutor.shutdownNow();
+        if (bgThread != null) bgThread.quitSafely();
+        if (foregroundStarted) {
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } catch (Throwable ignored) {
+            }
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+}

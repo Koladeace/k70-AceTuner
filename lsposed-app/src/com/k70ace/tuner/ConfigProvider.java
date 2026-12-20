@@ -32,10 +32,13 @@ public class ConfigProvider extends ContentProvider {
         b.putBoolean(ConfigStore.KEY_NOARG, ConfigStore.readBool(ctx, ConfigStore.KEY_NOARG, true));
         b.putBoolean(ConfigStore.KEY_TIMEOUT, ConfigStore.readBool(ctx, ConfigStore.KEY_TIMEOUT, true));
         b.putBoolean(ConfigStore.KEY_SKIP_ESSENTIAL, ConfigStore.readBool(ctx, ConfigStore.KEY_SKIP_ESSENTIAL, true));
-        int sec = ConfigStore.readInt(ctx, ConfigStore.KEY_MAX_SEC, ConfigStore.DEFAULT_MAX_SEC);
-        if (sec < 15) sec = 15;
-        if (sec > 300) sec = 300;
-        b.putInt(ConfigStore.KEY_MAX_SEC, sec);
+        b.putBoolean(ConfigStore.KEY_SCREEN_OFF_ONLY, ConfigStore.readBool(ctx, ConfigStore.KEY_SCREEN_OFF_ONLY, ConfigStore.DEFAULT_SCREEN_OFF_ONLY));
+        b.putBoolean(ConfigStore.KEY_SKIP_AUXILIARY, ConfigStore.readBool(ctx, ConfigStore.KEY_SKIP_AUXILIARY, ConfigStore.DEFAULT_SKIP_AUXILIARY));
+        b.putString(ConfigStore.KEY_PROTECT_MODE, ConfigStore.readString(ctx, ConfigStore.KEY_PROTECT_MODE, ConfigStore.DEFAULT_PROTECT_MODE));
+        b.putString(ConfigStore.KEY_PROTECTED_WORDS, ConfigStore.readString(ctx, ConfigStore.KEY_PROTECTED_WORDS, ConfigStore.DEFAULT_PROTECTED_WORDS));
+        b.putString(ConfigStore.KEY_APP_OVERRIDES, ConfigStore.readString(ctx, ConfigStore.KEY_APP_OVERRIDES, ConfigStore.DEFAULT_APP_OVERRIDES));
+        b.putInt(ConfigStore.KEY_MAX_SEC, ConfigStore.clampSeconds(
+                ConfigStore.readInt(ctx, ConfigStore.KEY_MAX_SEC, ConfigStore.DEFAULT_MAX_SEC)));
         return b;
     }
 

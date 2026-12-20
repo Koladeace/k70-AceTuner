@@ -14,6 +14,16 @@ final class GlobalConfig {
     static final String G_TIMEOUT = PREFIX + ConfigStore.KEY_TIMEOUT;
     static final String G_SKIP_ESSENTIAL = PREFIX + ConfigStore.KEY_SKIP_ESSENTIAL;
     static final String G_MAX_SEC = PREFIX + ConfigStore.KEY_MAX_SEC;
+    static final String G_SCREEN_OFF_ONLY = PREFIX + ConfigStore.KEY_SCREEN_OFF_ONLY;
+    static final String G_SKIP_AUXILIARY = PREFIX + ConfigStore.KEY_SKIP_AUXILIARY;
+    static final String G_PROTECT_MODE = PREFIX + ConfigStore.KEY_PROTECT_MODE;
+    static final String G_PROTECTED_WORDS = PREFIX + ConfigStore.KEY_PROTECTED_WORDS;
+    static final String G_APP_OVERRIDES = PREFIX + ConfigStore.KEY_APP_OVERRIDES;
+
+    static final String[] ALL_KEYS = new String[] {
+            G_ENABLED, G_CLAMP, G_NOARG, G_TIMEOUT, G_SKIP_ESSENTIAL, G_MAX_SEC,
+            G_SCREEN_OFF_ONLY, G_SKIP_AUXILIARY, G_PROTECT_MODE, G_PROTECTED_WORDS, G_APP_OVERRIDES
+    };
 
     private GlobalConfig() {
     }
@@ -42,6 +52,15 @@ final class GlobalConfig {
         }
     }
 
+    static String getString(ContentResolver cr, String key, String def) {
+        try {
+            String v = Settings.Global.getString(cr, key);
+            return v == null ? def : v;
+        } catch (Throwable t) {
+            return def;
+        }
+    }
+
     static boolean putBool(Context ctx, String key, boolean value) {
         return putInt(ctx, key, value ? 1 : 0);
     }
@@ -49,6 +68,14 @@ final class GlobalConfig {
     static boolean putInt(Context ctx, String key, int value) {
         try {
             return Settings.Global.putInt(ctx.getContentResolver(), key, value);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    static boolean putString(Context ctx, String key, String value) {
+        try {
+            return Settings.Global.putString(ctx.getContentResolver(), key, value);
         } catch (Throwable t) {
             return false;
         }

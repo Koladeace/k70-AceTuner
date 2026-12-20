@@ -3,11 +3,24 @@ package com.k70ace.tuner;
 import android.app.AndroidAppHelper;
 import android.content.ContentResolver;
 import android.content.Context;
+import android.database.ContentObserver;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.provider.Settings;
+
+import org.json.JSONObject;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
@@ -19,15 +32,14 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public class XposedEntry implements IXposedHookLoadPackage {
     private static final String TAG = "K70Tuner";
 
-    private static final String[] SKIP_WORDS = new String[] {
-            "call", "voip", "audio", "media", "phone", "telecom", "telephony",
-            "location", "gps", "proximity", "bluetooth", "nfc", "wifi", "wlan",
-            "hotspot", "camera", "recording", "ringtone", "radio", "modem", "sip", "incall", "outcall"
-    };
-
+    private static final String[] DEFAULT_SKIP_WORDS = splitWords(ConfigStore.DEFAULT_PROTECTED_WORDS);
     private static final AtomicInteger CLAMP_LOGS = new AtomicInteger(0);
+    private static final AtomicBoolean AUX_LOGGED = new AtomicBoolean(false);
     private static final long CONFIG_CACHE_MS = 60000L;
     private static volatile String currentPackage = "";
+    private static volatile String currentProcess = "";
+    private static volatile boolean observerRegistered = false;
+    private static ContentObserver contentObserver;
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) throws Throwable {
@@ -35,38 +47,31 @@ public class XposedEntry implements IXposedHookLoadPackage {
         final String pkg = lpparam.packageName;
         if (isProtectedPackage(pkg)) return;
         currentPackage = pkg;
+        currentProcess = lpparam.processName == null ? pkg : lpparam.processName;
 
         try {
             final Class<?> wakeLock = XposedHelpers.findClass("android.os.PowerManager$WakeLock", lpparam.classLoader);
             if (wakeLock == null) return;
 
             int hooked = 0;
-
-            // acquire() - presente en todas las versiones soportadas.
             hooked += hookIfExists(wakeLock, "acquire", new Class<?>[0], new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     handleAcquireNoArg(param);
                 }
             });
-
-            // acquire(long timeout)
             hooked += hookIfExists(wakeLock, "acquire", new Class<?>[] { long.class }, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     handleAcquireTimeout(param);
                 }
             });
-
-            // acquireUninterruptibly() - eliminado en Android 17 (API 37); solo en versiones antiguas.
             hooked += hookIfExists(wakeLock, "acquireUninterruptibly", new Class<?>[0], new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     handleAcquireUninterruptiblyNoArg(param);
                 }
             });
-
-            // acquireUninterruptibly(long timeout) - solo si existe en esta version de Android.
             hooked += hookIfExists(wakeLock, "acquireUninterruptibly", new Class<?>[] { long.class }, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
@@ -79,15 +84,21 @@ public class XposedEntry implements IXposedHookLoadPackage {
                 return;
             }
 
-            XposedBridge.log(TAG + ": hooks instalados en " + pkg + " (" + hooked + " metodos)");
+            String procLabel = currentProcess.equals(pkg) ? pkg : pkg + " (" + currentProcess + ")";
+            XposedBridge.log(TAG + ": hooks instalados en " + pkg + " (" + hooked + " metodos)" + (procLabel.equals(pkg) ? "" : " [" + currentProcess + "]"));
 
-            // Diagnostico: leer la configuracion remota en cuanto la app tenga contexto.
+            // Leer configuracion y registrar ContentObserver para aplicar cambios al instante.
             try {
                 XposedHelpers.findAndHookMethod("android.app.Application", lpparam.classLoader, "attach", Context.class, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         try {
-                            Config.get((Context) param.args[0]);
+                            Context app = (Context) param.args[0];
+                            Config cfg = Config.get(app);
+                            registerObserver(app);
+                            if (cfg.skipAuxiliary && isAuxiliaryProcess() && AUX_LOGGED.compareAndSet(false, true)) {
+                                XposedBridge.log(TAG + ": auxiliar omitido " + pkg + " (" + currentProcess + ")");
+                            }
                         } catch (Throwable ignored) {
                         }
                     }
@@ -121,18 +132,63 @@ public class XposedEntry implements IXposedHookLoadPackage {
         return false;
     }
 
+    private static boolean isAuxiliaryProcess() {
+        String proc = currentProcess;
+        return proc != null && proc.contains(":");
+    }
+
+    private static void registerObserver(Context appCtx) {
+        if (observerRegistered || appCtx == null) return;
+        observerRegistered = true;
+        try {
+            Handler handler = new Handler(Looper.getMainLooper());
+            contentObserver = new ContentObserver(handler) {
+                @Override
+                public void onChange(boolean selfChange) {
+                    Config.invalidate();
+                }
+
+                @Override
+                public void onChange(boolean selfChange, Uri uri) {
+                    Config.invalidate();
+                }
+            };
+            ContentResolver cr = appCtx.getContentResolver();
+            for (String key : GlobalConfig.ALL_KEYS) {
+                cr.registerContentObserver(Settings.Global.getUriFor(key), false, contentObserver);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean shouldSkip(Config cfg, Context ctx) {
+        if (!cfg.enabled || !cfg.clamp) return true;
+        if (cfg.skipAuxiliary && isAuxiliaryProcess()) return true;
+        if (cfg.isAppDisabled(currentPackage)) return true;
+        if (cfg.screenOffOnly && ctx != null) {
+            try {
+                PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+                if (pm != null && pm.isInteractive()) return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
     private static void handleAcquireNoArg(XC_MethodHook.MethodHookParam param) {
         try {
             WakeInfo info = inspect(param.thisObject);
             if (info == null) return;
-            Config cfg = Config.get(currentContext());
-            if (!cfg.enabled || !cfg.clamp || !cfg.noarg) return;
-            if (cfg.skipEssential && isEssentialTag(info.tag)) return;
+            Context ctx = currentContext();
+            Config cfg = Config.get(ctx);
+            if (shouldSkip(cfg, ctx) || !cfg.noarg) return;
+            if (cfg.skipEssential && isEssentialTag(info.tag, cfg)) return;
 
+            int sec = cfg.maxSecFor(currentPackage);
             param.setResult(null);
-            long ms = cfg.maxSec * 1000L;
+            long ms = sec * 1000L;
             XposedHelpers.callMethod(param.thisObject, "acquire", ms);
-            logClamp(info.tag, "acquire()->acquire(" + cfg.maxSec + "s)");
+            logClamp(info.tag, "acquire()->acquire(" + sec + "s)");
         } catch (Throwable t) {
             // Never crash the target app.
         }
@@ -142,18 +198,20 @@ public class XposedEntry implements IXposedHookLoadPackage {
         try {
             WakeInfo info = inspect(param.thisObject);
             if (info == null) return;
-            Config cfg = Config.get(currentContext());
-            if (!cfg.enabled || !cfg.clamp || !cfg.noarg) return;
-            if (cfg.skipEssential && isEssentialTag(info.tag)) return;
+            Context ctx = currentContext();
+            Config cfg = Config.get(ctx);
+            if (shouldSkip(cfg, ctx) || !cfg.noarg) return;
+            if (cfg.skipEssential && isEssentialTag(info.tag, cfg)) return;
 
+            int sec = cfg.maxSecFor(currentPackage);
             param.setResult(null);
-            long ms = cfg.maxSec * 1000L;
+            long ms = sec * 1000L;
             try {
                 XposedHelpers.callMethod(param.thisObject, "acquireUninterruptibly", ms);
             } catch (Throwable missingOverload) {
                 XposedHelpers.callMethod(param.thisObject, "acquire", ms);
             }
-            logClamp(info.tag, "acquireUninterruptibly()->timeout(" + cfg.maxSec + "s)");
+            logClamp(info.tag, "acquireUninterruptibly()->timeout(" + sec + "s)");
         } catch (Throwable t) {
             // Never crash the target app.
         }
@@ -166,15 +224,18 @@ public class XposedEntry implements IXposedHookLoadPackage {
 
             WakeInfo info = inspect(param.thisObject);
             if (info == null) return;
-            Config cfg = Config.get(currentContext());
-            if (!cfg.enabled || !cfg.clamp || !cfg.timeout) return;
-            if (cfg.skipEssential && isEssentialTag(info.tag)) return;
+            Context ctx = currentContext();
+            Config cfg = Config.get(ctx);
+            if (shouldSkip(cfg, ctx) || !cfg.timeout) return;
+            if (cfg.skipEssential && isEssentialTag(info.tag, cfg)) return;
 
-            long maxMs = cfg.maxSec * 1000L;
+            int sec = cfg.maxSecFor(currentPackage);
+            long maxMs = sec * 1000L;
             long timeout = (Long) param.args[0];
-            if (timeout > maxMs) {
+            if (timeout <= 0L || timeout > maxMs) {
                 param.args[0] = maxMs;
-                logClamp(info.tag, "timeout " + (timeout / 1000L) + "s -> " + cfg.maxSec + "s");
+                String from = timeout <= 0L ? "sin timeout" : (timeout / 1000L) + "s";
+                logClamp(info.tag, "timeout " + from + " -> " + sec + "s");
             }
         } catch (Throwable t) {
             // Never crash the target app.
@@ -187,7 +248,6 @@ public class XposedEntry implements IXposedHookLoadPackage {
             if (!(flagsObj instanceof Integer)) return null;
             int flags = (Integer) flagsObj;
 
-            // Solo PARTIAL_WAKE_LOCK y que no tenga flags de pantalla/proximidad.
             if ((flags & PowerManager.PARTIAL_WAKE_LOCK) == 0) return null;
             int other = PowerManager.SCREEN_DIM_WAKE_LOCK
                     | PowerManager.SCREEN_BRIGHT_WAKE_LOCK
@@ -204,17 +264,21 @@ public class XposedEntry implements IXposedHookLoadPackage {
         }
     }
 
-    private static boolean isEssentialTag(String tag) {
+    private static boolean isEssentialTag(String tag, Config cfg) {
         String lower = tag.toLowerCase(Locale.ROOT);
-        for (String word : SKIP_WORDS) {
-            if (lower.contains(word)) return true;
+        String[] words = cfg.words != null && cfg.words.length > 0 ? cfg.words : DEFAULT_SKIP_WORDS;
+        for (String word : words) {
+            if (word != null && !word.isEmpty() && lower.contains(word)) return true;
         }
         return false;
     }
 
     private static void logClamp(String tag, String detail) {
-        if (CLAMP_LOGS.incrementAndGet() <= 8) {
-            XposedBridge.log(TAG + ": " + currentPackage + " wakelock [" + tag + "] " + detail);
+        int n = CLAMP_LOGS.incrementAndGet();
+        if (n <= 24) {
+            String who = currentProcess != null && !currentProcess.equals(currentPackage) && !currentProcess.isEmpty()
+                    ? currentPackage + "[" + currentProcess + "]" : currentPackage;
+            XposedBridge.log(TAG + ": " + who + " wakelock [" + tag + "] " + detail);
         }
     }
 
@@ -226,6 +290,17 @@ public class XposedEntry implements IXposedHookLoadPackage {
         }
     }
 
+    private static String[] splitWords(String raw) {
+        if (raw == null) return new String[0];
+        String[] parts = raw.split("[,;\\s]+");
+        List<String> out = new ArrayList<>();
+        for (String p : parts) {
+            String w = p.trim().toLowerCase(Locale.ROOT);
+            if (!w.isEmpty() && !out.contains(w)) out.add(w);
+        }
+        return out.toArray(new String[0]);
+    }
+
     private static final class WakeInfo {
         final String tag;
 
@@ -234,18 +309,50 @@ public class XposedEntry implements IXposedHookLoadPackage {
         }
     }
 
+    private static final class AppOverride {
+        Boolean enabled;
+        Integer maxSec;
+    }
+
     private static final class Config {
         boolean enabled = true;
         boolean clamp = true;
         boolean noarg = true;
         boolean timeout = true;
         boolean skipEssential = true;
+        boolean screenOffOnly = ConfigStore.DEFAULT_SCREEN_OFF_ONLY;
+        boolean skipAuxiliary = ConfigStore.DEFAULT_SKIP_AUXILIARY;
         int maxSec = ConfigStore.DEFAULT_MAX_SEC;
+        String protectMode = ConfigStore.DEFAULT_PROTECT_MODE;
+        String[] words = DEFAULT_SKIP_WORDS;
+        Map<String, AppOverride> overrides = new HashMap<>();
 
         private static volatile Config cached;
         private static volatile long cachedAt;
         private static volatile boolean hasCache;
         private static volatile boolean loggedResult;
+        private static volatile String lastSummary = "";
+
+        static void invalidate() {
+            hasCache = false;
+            cached = null;
+        }
+
+        boolean isAppDisabled(String pkg) {
+            AppOverride o = overrides.get(pkg);
+            return o != null && o.enabled != null && !o.enabled;
+        }
+
+        int maxSecFor(String pkg) {
+            AppOverride o = overrides.get(pkg);
+            if (o != null && o.maxSec != null) {
+                int v = o.maxSec;
+                if (v < 15) v = 15;
+                if (v > 300) v = 300;
+                return v;
+            }
+            return maxSec;
+        }
 
         static Config get(Context ctx) {
             long now = SystemClock.elapsedRealtime();
@@ -254,7 +361,9 @@ public class XposedEntry implements IXposedHookLoadPackage {
                 return c;
             }
             if (ctx == null) {
-                return c != null && hasCache ? c : defaults();
+                if (hasCache && c != null) return c;
+                Config d = defaults();
+                return d;
             }
             try {
                 ContentResolver cr = ctx.getContentResolver();
@@ -264,18 +373,33 @@ public class XposedEntry implements IXposedHookLoadPackage {
                 n.noarg = GlobalConfig.getBool(cr, GlobalConfig.G_NOARG, true);
                 n.timeout = GlobalConfig.getBool(cr, GlobalConfig.G_TIMEOUT, true);
                 n.skipEssential = GlobalConfig.getBool(cr, GlobalConfig.G_SKIP_ESSENTIAL, true);
-                int sec = GlobalConfig.getInt(cr, GlobalConfig.G_MAX_SEC, ConfigStore.DEFAULT_MAX_SEC);
-                if (sec < 15) sec = 15;
-                if (sec > 300) sec = 300;
-                n.maxSec = sec;
+                n.screenOffOnly = GlobalConfig.getBool(cr, GlobalConfig.G_SCREEN_OFF_ONLY,
+                        ConfigStore.DEFAULT_SCREEN_OFF_ONLY);
+                n.skipAuxiliary = GlobalConfig.getBool(cr, GlobalConfig.G_SKIP_AUXILIARY,
+                        ConfigStore.DEFAULT_SKIP_AUXILIARY);
+                n.maxSec = clampSec(GlobalConfig.getInt(cr, GlobalConfig.G_MAX_SEC, ConfigStore.DEFAULT_MAX_SEC));
+                n.protectMode = GlobalConfig.getString(cr, GlobalConfig.G_PROTECT_MODE,
+                        ConfigStore.DEFAULT_PROTECT_MODE);
+                String wordsRaw = GlobalConfig.getString(cr, GlobalConfig.G_PROTECTED_WORDS, "");
+                String[] parsedWords = splitWords(wordsRaw);
+                if (parsedWords.length == 0) parsedWords = DEFAULT_SKIP_WORDS;
+                n.words = parsedWords;
+                n.overrides = parseOverrides(GlobalConfig.getString(cr, GlobalConfig.G_APP_OVERRIDES,
+                        ConfigStore.DEFAULT_APP_OVERRIDES));
+
+                String summary = summary(n);
+                boolean had = loggedResult;
                 cached = n;
                 cachedAt = now;
                 hasCache = true;
-                if (!loggedResult) {
+                if (!had) {
                     loggedResult = true;
+                    lastSummary = summary;
                     XposedBridge.log(TAG + ": config OK en " + currentPackage
-                            + " (Settings.Global) enabled=" + n.enabled + " clamp=" + n.clamp
-                            + " max=" + n.maxSec + "s");
+                            + " (Settings.Global) " + summary);
+                } else if (!summary.equals(lastSummary)) {
+                    lastSummary = summary;
+                    XposedBridge.log(TAG + ": config actualizada en " + currentPackage + " " + summary);
                 }
                 return n;
             } catch (Throwable t) {
@@ -289,8 +413,47 @@ public class XposedEntry implements IXposedHookLoadPackage {
             }
         }
 
+        private static String summary(Config n) {
+            return "enabled=" + n.enabled + " clamp=" + n.clamp + " noarg=" + n.noarg
+                    + " timeout=" + n.timeout + " max=" + n.maxSec + "s"
+                    + " screenOffOnly=" + n.screenOffOnly + " skipAux=" + n.skipAuxiliary
+                    + " words=" + n.words.length + " overrides=" + n.overrides.size();
+        }
+
+        private static int clampSec(int sec) {
+            if (sec < 15) return 15;
+            if (sec > 300) return 300;
+            return sec;
+        }
+
+        private static Map<String, AppOverride> parseOverrides(String json) {
+            Map<String, AppOverride> map = new HashMap<>();
+            if (json == null || json.trim().isEmpty()) return map;
+            try {
+                JSONObject root = new JSONObject(json);
+                Iterator<String> keys = root.keys();
+                while (keys.hasNext()) {
+                    String pkg = keys.next();
+                    Object val = root.opt(pkg);
+                    if (!(val instanceof JSONObject)) continue;
+                    JSONObject o = (JSONObject) val;
+                    AppOverride ao = new AppOverride();
+                    if (o.has("enabled")) ao.enabled = o.optBoolean("enabled", true);
+                    if (o.has("maxSec")) {
+                        int s = o.optInt("maxSec", 0);
+                        if (s > 0) ao.maxSec = clampSec(s);
+                    }
+                    if (ao.enabled != null || ao.maxSec != null) map.put(pkg, ao);
+                }
+            } catch (Throwable ignored) {
+            }
+            return map;
+        }
+
         private static Config defaults() {
-            return new Config();
+            Config n = new Config();
+            n.words = DEFAULT_SKIP_WORDS;
+            return n;
         }
     }
 }
