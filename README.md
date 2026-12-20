@@ -52,6 +52,7 @@ Objetivo: mejorar bateria y estabilidad de WiFi/datos sin romper telefono, sin f
 
 - **App**: *K70 Ace Tuner > Actualizaciones > Buscar actualizacion*. Consulta `https://api.github.com/repos/consult4enlinea/K70Tuner/releases/latest` y descarga el primer asset `.apk`.
 - **Modulo KernelSU**: KernelSU Manager lee `updateJson` de `module.prop` y consulta `update.json`.
+- Si la busqueda responde `404`, comprueba que el repositorio sea visible sin iniciar sesion (`https://api.github.com/repos/consult4enlinea/K70Tuner/releases/latest`). GitHub devuelve 404 a una cuenta oculta por su filtro anti-spam aunque los archivos existan; hay que apelar en GitHub Support para restaurar la visibilidad publica.
 - Tras actualizar con Root se intenta volver a conceder `WRITE_SECURE_SETTINGS`. Si se instalo con el instalador normal y el permiso se pierde, ejecuta de nuevo el `pm grant`.
 - Si reinstalas la app desde cero, vuelve a conceder el permiso.
 
