@@ -1,0 +1,13 @@
+# Artefactos de compilacion y APKs locales
+/build/
+/tools/
+/apk/
+/finaldb/
+/lspdb-*/
+/dbcheck*/
+/test-app/
+
+# Scripts y capturas de diagnostico locales
+/*.sh
+/*.png
+/*.txt

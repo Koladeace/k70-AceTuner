@@ -1,0 +1,348 @@
+#!/system/bin/sh
+# K70 Ace Tuner control script
+# Uso: sh /data/adb/modules/k70_tuner/k70ctl {status|apply|early|boot|balanced|battery|restore}
+
+MODDIR=${0%/*}
+if [ ! -f "$MODDIR/module.prop" ]; then
+  MODDIR=/data/adb/modules/k70_tuner
+fi
+DATA=/data/adb/k70-tuner
+CFG=$DATA/config
+PROFILE_FILE=$DATA/profile
+ORIG_SETTINGS=$DATA/orig.settings
+ORIG_SYSCTL=$DATA/orig.sysctl
+LOG=$DATA/tuner.log
+PATH=/system/bin:/system/xbin:/vendor/bin:$PATH
+export PATH
+
+mkdir -p "$DATA" 2>/dev/null
+
+log() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null) $*" >> "$LOG" 2>/dev/null
+}
+
+rotate_log() {
+  if [ -f "$LOG" ]; then
+    sz=$(wc -c < "$LOG" 2>/dev/null)
+    if [ "${sz:-0}" -gt 65536 ]; then
+      tail -n 300 "$LOG" > "$LOG.tmp" 2>/dev/null && mv "$LOG.tmp" "$LOG" 2>/dev/null
+    fi
+  fi
+}
+
+ensure_config() {
+  if [ ! -f "$CFG" ]; then
+    cat > "$CFG" <<'EOF'
+# K70 Ace Tuner - configuracion (perfil balanced)
+# 1=activar, 0=desactivar. Tras editar: sh /data/adb/modules/k70_tuner/k70ctl apply
+WIFI_SCAN_ALWAYS=0
+WIFI_SCAN_THROTTLE=1
+WIFI_VERBOSE=0
+MOBILE_DATA_ALWAYS_ON=0
+NETWORK_RECOMMENDATIONS=-1
+DEFAULT_QDISC=fq_codel
+TCP_FASTOPEN=3
+TCP_SLOW_START_AFTER_IDLE=0
+TCP_MTU_PROBING=1
+EOF
+  fi
+  [ -f "$PROFILE_FILE" ] || echo balanced > "$PROFILE_FILE"
+}
+
+load_cfg() {
+  ensure_config
+  WIFI_SCAN_ALWAYS=0
+  WIFI_SCAN_THROTTLE=1
+  WIFI_VERBOSE=0
+  MOBILE_DATA_ALWAYS_ON=0
+  NETWORK_RECOMMENDATIONS=-1
+  DEFAULT_QDISC=fq_codel
+  TCP_FASTOPEN=3
+  TCP_SLOW_START_AFTER_IDLE=0
+  TCP_MTU_PROBING=1
+  . "$CFG"
+  PROFILE=$(cat "$PROFILE_FILE" 2>/dev/null)
+  [ -n "$PROFILE" ] || PROFILE=balanced
+}
+
+get_global() { settings get global "$1" 2>/dev/null | tr -d '\r'; }
+get_system() { settings get system "$1" 2>/dev/null | tr -d '\r'; }
+
+ensure_settings_orig() {
+  [ -f "$ORIG_SETTINGS" ] && return 0
+  log "Guardando ajustes originales"
+  : > "$ORIG_SETTINGS"
+  for k in wifi_scan_always_enabled wifi_scan_throttle_enabled mobile_data_always_on network_recommendations_enabled wifi_verbose_logging_enabled ambient_enabled; do
+    v=$(get_global "$k")
+    [ -n "$v" ] || v=null
+    echo "g:$k=$v" >> "$ORIG_SETTINGS"
+  done
+  for k in peak_refresh_rate min_refresh_rate; do
+    v=$(get_system "$k")
+    [ -n "$v" ] || v=null
+    echo "s:$k=$v" >> "$ORIG_SETTINGS"
+  done
+  v=$(cmd wifi is-verbose-logging 2>/dev/null | head -n 1 | tr -d '\r')
+  case "$v" in enabled|disabled) ;; *) v=disabled ;; esac
+  echo "c:wifi_verbose=$v" >> "$ORIG_SETTINGS"
+  sync
+}
+
+restore_setting_key() {
+  keyfull="$1"
+  [ -f "$ORIG_SETTINGS" ] || return 0
+  line=$(grep -F "$keyfull=" "$ORIG_SETTINGS" 2>/dev/null | head -n 1)
+  [ -n "$line" ] || return 0
+  val=${line#*=}
+  key=${keyfull#?:}
+  case "$keyfull" in
+    g:*)
+      if [ -z "$val" ] || [ "$val" = "null" ]; then
+        settings delete global "$key" >/dev/null 2>&1
+      else
+        settings put global "$key" "$val" >/dev/null 2>&1
+      fi
+      ;;
+    s:*)
+      if [ -z "$val" ] || [ "$val" = "null" ]; then
+        settings delete system "$key" >/dev/null 2>&1
+      else
+        settings put system "$key" "$val" >/dev/null 2>&1
+      fi
+      ;;
+    c:wifi_verbose)
+      case "$val" in enabled|disabled) cmd wifi set-verbose-logging "$val" >/dev/null 2>&1 || true ;; esac
+      ;;
+  esac
+}
+
+restore_all_settings() {
+  [ -f "$ORIG_SETTINGS" ] || return 0
+  while IFS='=' read -r k v; do
+    [ -n "$k" ] || continue
+    case "$k" in
+      g:*)
+        key=${k#g:}
+        if [ -z "$v" ] || [ "$v" = "null" ]; then
+          settings delete global "$key" >/dev/null 2>&1
+        else
+          settings put global "$key" "$v" >/dev/null 2>&1
+        fi
+        if [ "$key" = "wifi_scan_always_enabled" ]; then
+          if [ "$v" = "1" ]; then
+            cmd wifi set-scan-always-available enabled >/dev/null 2>&1 || true
+          else
+            cmd wifi set-scan-always-available disabled >/dev/null 2>&1 || true
+          fi
+        fi
+        ;;
+      s:*)
+        key=${k#s:}
+        if [ -z "$v" ] || [ "$v" = "null" ]; then
+          settings delete system "$key" >/dev/null 2>&1
+        else
+          settings put system "$key" "$v" >/dev/null 2>&1
+        fi
+        ;;
+      c:wifi_verbose)
+        case "$v" in enabled|disabled) cmd wifi set-verbose-logging "$v" >/dev/null 2>&1 || true ;; esac
+        ;;
+    esac
+  done < "$ORIG_SETTINGS"
+  rm -f "$DATA/battery_forced"
+}
+
+apply_settings() {
+  ensure_settings_orig
+  settings put global wifi_scan_always_enabled "$WIFI_SCAN_ALWAYS" >/dev/null 2>&1
+  settings put global wifi_scan_throttle_enabled "$WIFI_SCAN_THROTTLE" >/dev/null 2>&1
+  settings put global mobile_data_always_on "$MOBILE_DATA_ALWAYS_ON" >/dev/null 2>&1
+  settings put global network_recommendations_enabled "$NETWORK_RECOMMENDATIONS" >/dev/null 2>&1
+  settings put global wifi_verbose_logging_enabled "$WIFI_VERBOSE" >/dev/null 2>&1
+  if [ "$WIFI_SCAN_ALWAYS" = "1" ]; then
+    cmd wifi set-scan-always-available enabled >/dev/null 2>&1 || true
+  else
+    cmd wifi set-scan-always-available disabled >/dev/null 2>&1 || true
+  fi
+  if [ "$WIFI_VERBOSE" = "1" ]; then
+    cmd wifi set-verbose-logging enabled >/dev/null 2>&1 || true
+  else
+    cmd wifi set-verbose-logging disabled >/dev/null 2>&1 || true
+  fi
+  if [ "$PROFILE" = "battery" ]; then
+    settings put global ambient_enabled 0 >/dev/null 2>&1
+    settings put system peak_refresh_rate 60 >/dev/null 2>&1
+    settings delete system min_refresh_rate >/dev/null 2>&1
+    touch "$DATA/battery_forced"
+    log "Perfil battery: AOD off, refresco max 60Hz"
+  elif [ -f "$DATA/battery_forced" ]; then
+    restore_setting_key g:ambient_enabled
+    restore_setting_key s:peak_refresh_rate
+    restore_setting_key s:min_refresh_rate
+    rm -f "$DATA/battery_forced"
+    log "Perfil balanced: AOD/refresco restaurados"
+  fi
+  log "Ajustes globales aplicados (perfil $PROFILE)"
+}
+
+ensure_sysctl_orig() {
+  [ -f "$ORIG_SYSCTL" ] && return 0
+  : > "$ORIG_SYSCTL"
+  for k in net.core.default_qdisc net.ipv4.tcp_fastopen net.ipv4.tcp_slow_start_after_idle net.ipv4.tcp_mtu_probing; do
+    v=$(sysctl -n "$k" 2>/dev/null | tr -d '\r')
+    [ -n "$v" ] || continue
+    echo "$k=$v" >> "$ORIG_SYSCTL"
+  done
+  sync
+}
+
+apply_sysctl() {
+  ensure_sysctl_orig
+  sysctl -w "net.core.default_qdisc=$DEFAULT_QDISC" >/dev/null 2>&1 || log "sysctl default_qdisc fallo"
+  sysctl -w "net.ipv4.tcp_fastopen=$TCP_FASTOPEN" >/dev/null 2>&1 || true
+  sysctl -w "net.ipv4.tcp_slow_start_after_idle=$TCP_SLOW_START_AFTER_IDLE" >/dev/null 2>&1 || true
+  sysctl -w "net.ipv4.tcp_mtu_probing=$TCP_MTU_PROBING" >/dev/null 2>&1 || true
+  log "Sysctl aplicado: qdisc=$DEFAULT_QDISC fastopen=$TCP_FASTOPEN slow_start_idle=$TCP_SLOW_START_AFTER_IDLE mtu_probing=$TCP_MTU_PROBING"
+}
+
+restore_sysctl() {
+  [ -f "$ORIG_SYSCTL" ] || return 0
+  while IFS='=' read -r k v; do
+    [ -n "$k" ] || continue
+    [ "$v" = "null" ] && continue
+    sysctl -w "$k=$v" >/dev/null 2>&1 || true
+  done < "$ORIG_SYSCTL"
+}
+
+apply_qdisc_dev() {
+  dev="$1"
+  [ -e "/sys/class/net/$dev" ] || return 0
+  # Si el root es mq con hojas pfifo_fast, sustituir solo las hojas por fq_codel.
+  tc qdisc show dev "$dev" 2>/dev/null | awk '$1=="qdisc" && $2=="pfifo_fast" && $4=="parent" {print $5}' | while read -r parent; do
+    [ -n "$parent" ] && tc qdisc replace dev "$dev" parent "$parent" fq_codel >/dev/null 2>&1
+  done
+  rootkind=$(tc qdisc show dev "$dev" 2>/dev/null | awk 'NR==1{print $2}')
+  if [ "$rootkind" = "pfifo_fast" ]; then
+    tc qdisc replace dev "$dev" root fq_codel >/dev/null 2>&1
+  fi
+}
+
+apply_qdisc() {
+  apply_qdisc_dev wlan0
+  for net in /sys/class/net/rmnet_data*; do
+    [ -e "$net" ] || continue
+    dev=${net##*/}
+    apply_qdisc_dev "$dev"
+  done
+  log "Qdisc revisado: $(tc qdisc show dev wlan0 2>/dev/null | head -n 1)"
+}
+
+restore_qdisc() {
+  for dev in wlan0 rmnet_data0; do
+    if [ -e "/sys/class/net/$dev" ]; then
+      tc qdisc replace dev "$dev" root mq >/dev/null 2>&1 || tc qdisc replace dev "$dev" root fq_codel >/dev/null 2>&1 || true
+    fi
+  done
+}
+
+wait_boot() {
+  i=0
+  while [ "$(getprop sys.boot_completed 2>/dev/null | tr -d '\r')" != "1" ] && [ "$i" -lt 120 ]; do
+    sleep 1
+    i=$((i + 1))
+  done
+  sleep 3
+}
+
+cmd_early() {
+  load_cfg
+  rotate_log
+  apply_sysctl
+}
+
+cmd_boot() {
+  wait_boot
+  load_cfg
+  rotate_log
+  apply_sysctl
+  i=0
+  while [ ! -e /sys/class/net/wlan0 ] && [ "$i" -lt 30 ]; do
+    sleep 1
+    i=$((i + 1))
+  done
+  sleep 2
+  apply_qdisc
+  ensure_settings_orig
+  apply_settings
+}
+
+cmd_apply() {
+  load_cfg
+  rotate_log
+  apply_sysctl
+  ensure_settings_orig
+  apply_settings
+  apply_qdisc
+}
+
+cmd_profile() {
+  p="$1"
+  case "$p" in
+    balanced|battery)
+      load_cfg
+      echo "$p" > "$PROFILE_FILE"
+      log "Perfil cambiado a $p"
+      apply_sysctl
+      ensure_settings_orig
+      apply_settings
+      ;;
+    *)
+      echo "Uso: k70ctl balanced|battery"
+      exit 1
+      ;;
+  esac
+}
+
+cmd_restore() {
+  rotate_log
+  restore_sysctl
+  restore_all_settings
+  restore_qdisc
+  log "Estado original restaurado (reinicia para aplicar qdisc/sysctl al 100%)"
+}
+
+cmd_status() {
+  ensure_config
+  PROFILE=$(cat "$PROFILE_FILE" 2>/dev/null)
+  echo "=== K70 Ace Tuner ==="
+  echo "Perfil: ${PROFILE:-balanced}"
+  echo "--- Sysctl ---"
+  for k in net.core.default_qdisc net.ipv4.tcp_fastopen net.ipv4.tcp_slow_start_after_idle net.ipv4.tcp_mtu_probing; do
+    echo "$k=$(sysctl -n "$k" 2>/dev/null)"
+  done
+  echo "--- Qdisc wlan0 ---"
+  tc qdisc show dev wlan0 2>/dev/null | head -n 4
+  echo "--- Qdisc rmnet_data0 ---"
+  tc qdisc show dev rmnet_data0 2>/dev/null | head -n 4
+  echo "--- Ajustes globales ---"
+  for k in wifi_scan_always_enabled wifi_scan_throttle_enabled mobile_data_always_on network_recommendations_enabled wifi_verbose_logging_enabled ambient_enabled; do
+    echo "$k=$(settings get global "$k" 2>/dev/null)"
+  done
+  echo "peak_refresh_rate=$(settings get system peak_refresh_rate 2>/dev/null)"
+  echo "min_refresh_rate=$(settings get system min_refresh_rate 2>/dev/null)"
+  echo "--- Log reciente ---"
+  tail -n 12 "$LOG" 2>/dev/null
+}
+
+case "$1" in
+  early) cmd_early ;;
+  boot) cmd_boot ;;
+  apply) cmd_apply ;;
+  status) cmd_status ;;
+  balanced|battery) cmd_profile "$1" ;;
+  restore) cmd_restore ;;
+  *)
+    echo "Uso: k70ctl {status|apply|balanced|battery|restore}"
+    exit 1
+    ;;
+esac
