@@ -49,6 +49,8 @@ public class MonitorService extends Service {
     private Boolean lastCharging = null;
     private long lastLowBatteryLog = 0L;
     private long lastTempWarnLog = 0L;
+    private long lastRootCpuTotal = -1L;
+    private long lastRootCpuIdle = -1L;
     private int tickCount = 0;
     private boolean loopStarted = false;
 
@@ -237,6 +239,7 @@ public class MonitorService extends Service {
 
     private void pollRoot() {
         KsuController.RootInfo info = KsuController.pollRootInfo();
+        updateCpuFromRoot(info);
         if (!info.ok) {
             return;
         }
@@ -261,6 +264,29 @@ public class MonitorService extends Service {
             }
         }
         firstRootPoll = false;
+    }
+
+    /** Calcula el uso de CPU con /proc/stat leido por Root (Android 17 bloquea /proc a apps). */
+    private void updateCpuFromRoot(KsuController.RootInfo info) {
+        if (info == null) return;
+        if (info.hasCpuTimes && info.cpuTotal > 0L) {
+            if (lastRootCpuTotal >= 0L && info.cpuTotal > lastRootCpuTotal) {
+                long dt = info.cpuTotal - lastRootCpuTotal;
+                long di = Math.max(0L, info.cpuIdle - lastRootCpuIdle);
+                float usage = 100f * (1f - (float) di / (float) dt);
+                if (usage < 0f) usage = 0f;
+                if (usage > 100f) usage = 100f;
+                SystemSampler.updateRootCpu(usage);
+            } else if (SystemSampler.rootCpu() < 0f && info.load1 >= 0f) {
+                int cores = Math.max(1, Runtime.getRuntime().availableProcessors());
+                SystemSampler.updateRootCpu(Math.min(100f, info.load1 * 100f / cores));
+            }
+            lastRootCpuTotal = info.cpuTotal;
+            lastRootCpuIdle = info.cpuIdle;
+        } else if (info.load1 >= 0f) {
+            int cores = Math.max(1, Runtime.getRuntime().availableProcessors());
+            SystemSampler.updateRootCpu(Math.min(100f, info.load1 * 100f / cores));
+        }
     }
 
     private static boolean remember(LinkedHashSet<String> set, String line) {

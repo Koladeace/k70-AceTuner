@@ -48,7 +48,7 @@ final class SettingsPanel {
 
     private final Switch swMonitor;
     private final TextView tvMonitorStatus;
-    private final Button btnBatteryOpt, btnAutostart;
+    private final Button btnBatteryOpt, btnAutostart, btnNotif;
 
     SettingsPanel(MainActivity act) {
         this.act = act;
@@ -271,11 +271,19 @@ final class SettingsPanel {
         btnAutostart.setOnClickListener(v -> Intents.openAutostart(act));
         monRow.addView(btnAutostart, ui.lpWeight(1));
         monitor.addView(monRow, ui.lpMatchWrap());
-        Button btnDetails = ui.button("Abrir ajustes de la app", Ui.STYLE_GHOST);
+        LinearLayout monRow2 = ui.row();
+        btnNotif = ui.button("Permiso notificaciones", Ui.STYLE_SECONDARY);
+        btnNotif.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btnNotif.setOnClickListener(v -> Intents.openNotificationSettings(act));
+        monRow2.addView(btnNotif, ui.lpWeight(1));
+        addSpacer(monRow2, 8);
+        Button btnDetails = ui.button("Ajustes de la app", Ui.STYLE_SECONDARY);
+        btnDetails.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         btnDetails.setOnClickListener(v -> Intents.openAppDetails(act));
-        LinearLayout.LayoutParams detailsLp = ui.lpMatchWrap();
-        detailsLp.topMargin = ui.dp(4);
-        monitor.addView(btnDetails, detailsLp);
+        monRow2.addView(btnDetails, ui.lpWeight(1));
+        LinearLayout.LayoutParams monRow2Lp = ui.lpMatchWrap();
+        monRow2Lp.topMargin = ui.dp(8);
+        monitor.addView(monRow2, monRow2Lp);
 
         rebuildOverrides();
         refresh();
@@ -401,6 +409,7 @@ final class SettingsPanel {
                 + "\nUltimo latido: " + lastHb
                 + "\nNota: si HyperOS cierra el proceso, el monitor se reinicia y guarda el aviso en el registro.");
         btnBatteryOpt.setText(ignoring ? "Bateria ya sin restricciones" : "Permiso bateria");
+        btnNotif.setText(notif ? "Notificaciones permitidas" : "Permitir notificaciones");
     }
 
     private static String shortPkg(String pkg) {

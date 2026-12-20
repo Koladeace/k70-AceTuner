@@ -1,5 +1,10 @@
 # K70 Ace Tuner - Changelog
 
+## App / modulo LSPosed 1.1.1 (versionCode 9)
+- **CPU real en Android 17**: SELinux bloquea `/proc/stat` y `/proc/loadavg` para apps normales; el monitor ahora los lee con Root y calcula el uso de CPU, manteniendo los graficos y el latido.
+- **Menos errores de Root**: se evitan lineas marcadoras (`@@...@@`) como texto de error y se muestra el motivo real cuando Root no responde.
+- **Notificaciones**: boton "Permiso notificaciones" en Ajustes para abrir los ajustes de notificacion de la app si se denegaron.
+
 ## App / modulo LSPosed 1.1.0 (versionCode 8)
 - **Interfaz renovada** con tema claro/oscuro, cabecera con estado en vivo (bateria en anillo, monitor, permiso, perfil KernelSU y red) y 4 pestanas: Panel, Registro, Ajustes y Updates.
 - **Graficos en tiempo real** (ultimos 10 min, muestreo cada 2 s): bateria %, temperatura, CPU %, RAM % y red (descarga/subida).

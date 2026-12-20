@@ -26,15 +26,25 @@ final class SystemSampler {
     private final PowerManager powerManager;
     private final ActivityManager.MemoryInfo memInfo = new ActivityManager.MemoryInfo();
 
-    private long prevCpuTotal = -1L;
-    private long prevCpuIdle = -1L;
-    private float lastCpu = 0f;
+    private static volatile float rootCpuPct = -1f;
+
     private long prevRx = -1L;
     private long prevTx = -1L;
     private long prevNetElapsed = 0L;
     private long lastBatteryTime = 0L;
     private float lastBatteryPct = 0f;
     private float lastBatteryTemp = 0f;
+
+    /** Uso de CPU calculado por Root (/proc/stat no es legible por apps en Android 17). */
+    static void updateRootCpu(float usage) {
+        if (usage < 0f) usage = 0f;
+        if (usage > 100f) usage = 100f;
+        rootCpuPct = usage;
+    }
+
+    static float rootCpu() {
+        return rootCpuPct;
+    }
 
     SystemSampler(Context ctx) {
         this.ctx = ctx.getApplicationContext();
@@ -132,59 +142,9 @@ final class SystemSampler {
     }
 
     private void readCpu(MonitorState.Sample s) {
-        float usage = -1f;
-        try {
-            BufferedReader br = new BufferedReader(new FileReader("/proc/stat"));
-            try {
-                String line = br.readLine();
-                if (line != null && line.startsWith("cpu")) {
-                    String[] p = line.trim().split("\\s+");
-                    long total = 0L;
-                    long idle = 0L;
-                    for (int i = 1; i < p.length && i <= 8; i++) {
-                        try {
-                            long v = Long.parseLong(p[i]);
-                            total += v;
-                            if (i == 4 || i == 5) idle += v;
-                        } catch (NumberFormatException ignored) {
-                        }
-                    }
-                    if (prevCpuTotal >= 0 && total > prevCpuTotal) {
-                        long dt = total - prevCpuTotal;
-                        long di = Math.max(0L, idle - prevCpuIdle);
-                        usage = 100f * (1f - (float) di / (float) dt);
-                    } else {
-                        usage = lastCpu;
-                    }
-                    prevCpuTotal = total;
-                    prevCpuIdle = idle;
-                    if (usage < 0f) usage = 0f;
-                    if (usage > 100f) usage = 100f;
-                }
-            } finally {
-                br.close();
-            }
-        } catch (Throwable ignored) {
-        }
-        if (usage < 0f) {
-            try {
-                BufferedReader br = new BufferedReader(new FileReader("/proc/loadavg"));
-                try {
-                    String line = br.readLine();
-                    if (line != null) {
-                        String first = line.trim().split("\\s+")[0];
-                        float load = Float.parseFloat(first);
-                        int cores = Math.max(1, Runtime.getRuntime().availableProcessors());
-                        usage = Math.min(100f, load * 100f / cores);
-                    }
-                } finally {
-                    br.close();
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        if (usage >= 0f) lastCpu = usage;
-        s.cpuPct = usage >= 0f ? usage : lastCpu;
+        // En Android 17 SELinux bloquea /proc/stat y /proc/loadavg para apps (untrusted_app).
+        // El valor se calcula con Root cada pocos segundos; -1 significa "sin dato aun".
+        s.cpuPct = rootCpuPct;
     }
 
     private void readMemory(MonitorState.Sample s) {

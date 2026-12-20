@@ -79,6 +79,16 @@ final class Intents {
         openAppDetails(activity);
     }
 
+    static void openNotificationSettings(Activity activity) {
+        try {
+            Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            i.putExtra(Settings.EXTRA_APP_PACKAGE, activity.getPackageName());
+            activity.startActivity(i);
+        } catch (Throwable t) {
+            openAppDetails(activity);
+        }
+    }
+
     static void openAppDetails(Activity activity) {
         try {
             Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);

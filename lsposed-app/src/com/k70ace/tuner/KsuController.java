@@ -46,6 +46,10 @@ final class KsuController {
         final List<String> lspLines = new ArrayList<>();
         final List<String> tunerLines = new ArrayList<>();
         String moduleProp = "";
+        boolean hasCpuTimes = false;
+        long cpuTotal = 0L;
+        long cpuIdle = 0L;
+        float load1 = -1f;
     }
 
     static Status fetchStatus() {
@@ -209,7 +213,11 @@ final class KsuController {
 
     static RootInfo pollRootInfo() {
         RootInfo info = new RootInfo();
-        String cmd = "echo @@LSP@@\n"
+        String cmd = "echo @@CPU@@\n"
+                + "head -n 1 /proc/stat 2>/dev/null\n"
+                + "echo @@LOAD@@\n"
+                + "cat /proc/loadavg 2>/dev/null\n"
+                + "echo @@LSP@@\n"
                 + "lsp=$(logcat -d -v threadtime -t 350 -s LSPosed-Bridge:V LSPosed:V Xposed:V XposedBridge:V K70Tuner:V '*:S' 2>/dev/null | grep -F K70Tuner | tail -n 25)\n"
                 + "[ -n \"$lsp\" ] || lsp=$(logcat -d -v threadtime -t 1200 2>/dev/null | grep -F K70Tuner | tail -n 25)\n"
                 + "echo \"$lsp\"\n"
@@ -223,9 +231,17 @@ final class KsuController {
             return info;
         }
         String out = r.output;
+        int iCpu = out.indexOf("@@CPU@@");
+        int iLoad = out.indexOf("@@LOAD@@");
         int iLsp = out.indexOf("@@LSP@@");
         int iTuner = out.indexOf("@@TUNER@@");
         int iProp = out.indexOf("@@PROP@@");
+        if (iCpu >= 0 && iLoad > iCpu) {
+            parseCpuLine(info, out.substring(iCpu + 7, iLoad));
+        }
+        if (iLoad >= 0 && (iLsp < 0 || iLsp > iLoad)) {
+            parseLoad(info, out.substring(iLoad + 8, iLsp < 0 ? out.length() : iLsp));
+        }
         if (iLsp < 0 || iTuner < 0 || iProp < 0) {
             info.error = firstLine(out);
             if (info.error.isEmpty()) info.error = "Root no disponible (codigo " + r.code + ")";
@@ -248,11 +264,53 @@ final class KsuController {
         return info;
     }
 
+    private static void parseCpuLine(RootInfo info, String text) {
+        if (text == null) return;
+        for (String line : text.split("\\n")) {
+            String s = line.trim();
+            if (!s.startsWith("cpu")) continue;
+            String[] p = s.split("\\s+");
+            if (p.length < 5) continue;
+            long total = 0L;
+            long idle = 0L;
+            boolean valid = false;
+            for (int i = 1; i < p.length && i <= 8; i++) {
+                try {
+                    long v = Long.parseLong(p[i]);
+                    total += v;
+                    if (i == 4 || i == 5) idle += v;
+                    valid = true;
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            if (valid && total > 0L) {
+                info.hasCpuTimes = true;
+                info.cpuTotal = total;
+                info.cpuIdle = idle;
+                return;
+            }
+        }
+    }
+
+    private static void parseLoad(RootInfo info, String text) {
+        if (text == null) return;
+        for (String line : text.split("\\n")) {
+            String s = line.trim();
+            if (s.isEmpty()) continue;
+            try {
+                info.load1 = Float.parseFloat(s.split("\\s+")[0]);
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
+    }
+
     private static String firstLine(String text) {
         if (text == null) return "";
         for (String line : text.split("\n")) {
             String s = line.trim();
-            if (!s.isEmpty()) return s.length() > 180 ? s.substring(0, 180) : s;
+            if (s.isEmpty() || s.startsWith("@@")) continue;
+            return s.length() > 180 ? s.substring(0, 180) : s;
         }
         return "";
     }
