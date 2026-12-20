@@ -10,3 +10,4 @@ $out = Join-Path $root "build\K70-Ace-Tuner-v$version.zip"
 & python (Join-Path $root 'scripts\build-ksu-zip.py') $ksu $out
 if ($LASTEXITCODE -ne 0) { throw 'build-ksu-zip fallo' }
 Get-FileHash $out -Algorithm SHA256 | Select-Object Hash, Path
+exit 0

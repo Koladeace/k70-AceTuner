@@ -10,7 +10,7 @@ Objetivo: mejorar bateria y estabilidad de WiFi/datos sin romper telefono, sin f
 - Convierte `acquire()` en `acquire(maximo)` y recorta timeouts mayores que el maximo configurado (15..300 s, por defecto 60 s).
 - Respeta wakelocks criticos (llamadas, VoIP, audio, telefono, GPS, WiFi, Bluetooth, camara, etc.).
 - La configuracion se comparte entre la app y las apps enganchadas mediante `Settings.Global` (`k70_tuner_*`), porque en Android 17 las apps en alcance no pueden consultar el `ContentProvider` del modulo.
-- **Actualizador integrado via GitHub Releases** (`consult4enlinea/K70Tuner`): boton *Buscar actualizacion*, novedades del release e instalacion con el **instalador normal** o directamente con **Root (KernelSU)**.
+- **Actualizador integrado via GitHub Releases** (`Koladeace/k70-AceTuner`): boton *Buscar actualizacion*, novedades del release e instalacion con el **instalador normal** o directamente con **Root (KernelSU)**.
 
 ### 2. Modulo KernelSU (`k70_tuner`)
 - Aplica `fq_codel` en `wlan0`, `rmnet_data0` y `rmnet_data1`.
@@ -50,9 +50,9 @@ Objetivo: mejorar bateria y estabilidad de WiFi/datos sin romper telefono, sin f
 
 ## Canal de actualizaciones
 
-- **App**: *K70 Ace Tuner > Actualizaciones > Buscar actualizacion*. Consulta `https://api.github.com/repos/consult4enlinea/K70Tuner/releases/latest` y descarga el primer asset `.apk`.
-- **Modulo KernelSU**: KernelSU Manager lee `updateJson` de `module.prop` y consulta `update.json`.
-- Si la busqueda responde `404`, comprueba que el repositorio sea visible sin iniciar sesion (`https://api.github.com/repos/consult4enlinea/K70Tuner/releases/latest`). GitHub devuelve 404 a una cuenta oculta por su filtro anti-spam aunque los archivos existan; hay que apelar en GitHub Support para restaurar la visibilidad publica.
+- **App**: *K70 Ace Tuner > Actualizaciones > Buscar actualizacion*. Consulta `https://api.github.com/repos/Koladeace/k70-AceTuner/releases/latest` y descarga el primer asset `.apk`.
+- **Modulo KernelSU**: KernelSU Manager lee `updateJson` de `module.prop` (`https://raw.githubusercontent.com/Koladeace/k70-AceTuner/main/update.json`) y consulta `update.json`.
+- El repositorio `Koladeace/k70-AceTuner` debe ser publico: el telefono consulta GitHub sin sesion. Si la busqueda responde `404`, comprueba que el repositorio y su Release sean visibles sin iniciar sesion (`https://api.github.com/repos/Koladeace/k70-AceTuner/releases/latest`).
 - Tras actualizar con Root se intenta volver a conceder `WRITE_SECURE_SETTINGS`. Si se instalo con el instalador normal y el permiso se pierde, ejecuta de nuevo el `pm grant`.
 - Si reinstalas la app desde cero, vuelve a conceder el permiso.
 
@@ -69,8 +69,8 @@ Requisitos: Android SDK build-tools 36.0.0, platform android-36, JDK 21, Python,
    ```
 4. Actualiza `CHANGELOG.md`, haz commit/push y publica el release con el tag de la version de la app:
    ```powershell
-   gh release create v1.0.5 --repo consult4enlinea/K70Tuner --title "K70 Ace Tuner v1.0.5" --notes-file CHANGELOG.md `
-     "build\K70Tuner-v1.0.5.apk" "build\K70-Ace-Tuner-v1.0.1.zip"
+   gh release create v1.0.6 --repo Koladeace/k70-AceTuner --title "K70 Ace Tuner v1.0.6" --notes-file CHANGELOG.md `
+     "build\K70Tuner-v1.0.6.apk" "build\K70-Ace-Tuner-v1.0.2.zip"
    ```
    El actualizador de la app toma el primer asset `.apk` del release mas reciente.
 

@@ -60,3 +60,4 @@ $releaseApk = Join-Path $root "build\K70Tuner-v$versionName.apk"
 Copy-Item (Join-Path $out 'K70Tuner-lsposed.apk') $releaseApk -Force
 Write-Host "OK: $releaseApk"
 Get-FileHash $releaseApk -Algorithm SHA256 | Select-Object Hash, Path
+exit 0

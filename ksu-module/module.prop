@@ -1,7 +1,7 @@
 id=k70_tuner
 name=K70 Ace Tuner (Red + Bateria)
-version=1.0.1
-versionCode=101
+version=1.0.2
+versionCode=102
 author=koladeace
-updateJson=https://raw.githubusercontent.com/consult4enlinea/K70Tuner/main/update.json
+updateJson=https://raw.githubusercontent.com/Koladeace/k70-AceTuner/main/update.json
 description=Optimizacion segura de red y bateria para Redmi K70: fq_codel, TCP tuning, escaneo WiFi y datos siempre activos. Perfil balanced por defecto; reversible con uninstall.sh o k70ctl restore.

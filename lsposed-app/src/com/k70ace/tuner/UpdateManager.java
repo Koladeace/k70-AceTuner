@@ -26,7 +26,7 @@ import java.util.Locale;
  */
 final class UpdateManager {
 
-    static final String UPDATE_GITHUB_REPO = "consult4enlinea/K70Tuner";
+    static final String UPDATE_GITHUB_REPO = "Koladeace/k70-AceTuner";
     private static final String USER_AGENT = "K70AceTuner";
     private static final int CONNECT_TIMEOUT_MS = 10000;
     private static final int READ_TIMEOUT_MS = 15000;
@@ -106,7 +106,8 @@ final class UpdateManager {
 
             int code = conn.getResponseCode();
             if (code == 404) {
-                throw new IOException("No se encontro ninguna Release publicada en " + repo);
+                throw new IOException("No se encontro la Release publicada en " + repo
+                        + " (HTTP 404). Verifica que el repositorio sea publico.");
             }
             if (code == 403) {
                 throw new IOException("GitHub limito las solicitudes (HTTP 403). Intenta mas tarde.");
