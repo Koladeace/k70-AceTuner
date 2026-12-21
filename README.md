@@ -3,7 +3,7 @@
 Modulo combinado **KernelSU + LSPosed** para el **Redmi K70 (`vermeer`)** en Android 17 / HyperOS 4.0.
 Objetivo: mejorar bateria y estabilidad de WiFi/datos sin romper telefono, sin forzar 5 GHz y sin tocar las SIMs.
 
-Version actual: **app / modulo LSPosed v1.1.1 (versionCode 9)** y **modulo KernelSU v1.0.2 (versionCode 102)**.
+Version actual: **app / modulo LSPosed v1.1.2 (versionCode 10)** y **modulo KernelSU v1.0.2 (versionCode 102)**.
 
 ## Componentes
 
@@ -40,14 +40,15 @@ HyperOS mata procesos de apps en segundo plano con frecuencia. Para que el monit
 - **Servicio en primer plano** (`MonitorService`) con notificacion persistente y `START_STICKY`; el sistema lo reinicia si lo mata.
 - **Arranque automatico** (`BootReceiver` para `BOOT_COMPLETED` y `MY_PACKAGE_REPLACED`).
 - **Registro persistente** en archivo rotativo (`monitor.log`): al reiniciarse el proceso recarga el historial y anota el aviso de reinicio.
-- **Heartbeat** cada 60 s y deteccion de cierres/reinicios (log "Monitor reiniciado tras cierre del proceso").
+- **Heartbeat** cada 60 s (cada 5 min con ahorro y pantalla apagada) y deteccion de cierres/reinicios (log "Monitor reiniciado tras cierre del proceso").
+- **Ahorro con pantalla apagada** (activado por defecto): muestreo cada 15 s, Root cada 60 s y estado KernelSU cada 5 min; al encender la pantalla vuelve a 2 s/8 s/30 s. Se puede desactivar en *Ajustes > Monitor en tiempo real* si necesitas el maximo detalle en segundo plano. Reduce consumo y calor.
 - Recomendado en HyperOS: en *Ajustes > Aplicaciones > K70 Ace Tuner* activa **Autostart** y **Ahorro de bateria: sin restricciones** (hay botones directos en la pestana Ajustes). Acepta tambien el permiso de **notificaciones**.
 - El monitor muestrea bateria/temperatura/CPU/RAM/red/pantalla cada ~2 s y consulta Root cada ~6 s para leer `/proc/stat` (CPU), `logcat` de LSPosed, `tuner.log` y `module.prop`; `k70ctl status` se consulta cada ~20 s. En Android 17 SELinux bloquea `/proc/stat` y `/proc/loadavg` para apps normales, por eso la CPU se calcula con Root.
 
 ## Instalacion
 
 1. Instala el zip del modulo KernelSU desde KernelSU Manager (o `ksud module install`).
-2. Instala el APK de la app `K70Tuner-v1.1.1.apk`.
+2. Instala el APK de la app `K70Tuner-v1.1.2.apk`.
 3. Abre la app y pulsa **Conceder permiso con Root** (o ejecuta):
    ```sh
    su -c "pm grant com.k70ace.tuner android.permission.WRITE_SECURE_SETTINGS"
@@ -95,8 +96,8 @@ Requisitos: Android SDK build-tools 36.0.0, platform android-36, JDK 21, Python,
    ```
 4. Actualiza `README.md` y `CHANGELOG.md`, haz commit/push y publica el release con el tag de la version de la app:
    ```powershell
-   gh release create v1.1.1 --repo Koladeace/k70-AceTuner --title "K70 Ace Tuner v1.1.1" --notes-file CHANGELOG.md `
-     "build\K70Tuner-v1.1.1.apk" "build\K70-Ace-Tuner-v1.0.2.zip"
+   gh release create v1.1.2 --repo Koladeace/k70-AceTuner --title "K70 Ace Tuner v1.1.2" --notes-file CHANGELOG.md `
+     "build\K70Tuner-v1.1.2.apk" "build\K70-Ace-Tuner-v1.0.2.zip"
    ```
    El actualizador de la app toma el primer asset `.apk` del release mas reciente.
 

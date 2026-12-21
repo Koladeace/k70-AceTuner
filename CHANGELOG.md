@@ -1,5 +1,11 @@
 # K70 Ace Tuner - Changelog
 
+## App / modulo LSPosed 1.1.2 (versionCode 10)
+- **Ahorro con pantalla apagada**: el monitor baja de 2 s a 15 s, las consultas Root de 6-8 s a 60 s y el estado KernelSU de 20-30 s a 5 min cuando la pantalla esta apagada. Al encenderla vuelve al modo en tiempo real.
+- **Menos consumo y calor**: menos despertares del CPU y menos procesos `su`/`logcat` en segundo plano; se mantiene el registro persistente y el servicio en primer plano.
+- **Interruptor** en *Ajustes > Monitor en tiempo real* para desactivar el ahorro si se necesita el maximo detalle con la pantalla apagada.
+- La pantalla encendida/apagada se detecta al instante para cambiar de ritmo sin esperas.
+
 ## App / modulo LSPosed 1.1.1 (versionCode 9)
 - **CPU real en Android 17**: SELinux bloquea `/proc/stat` y `/proc/loadavg` para apps normales; el monitor ahora los lee con Root y calcula el uso de CPU, manteniendo los graficos y el latido.
 - **Menos errores de Root**: se evitan lineas marcadoras (`@@...@@`) como texto de error y se muestra el motivo real cuando Root no responde.

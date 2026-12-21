@@ -47,6 +47,7 @@ final class SettingsPanel {
     private final EditText etPkg, etOverrideSec;
 
     private final Switch swMonitor;
+    private final Switch swSaver;
     private final TextView tvMonitorStatus;
     private final Button btnBatteryOpt, btnAutostart, btnNotif;
 
@@ -252,6 +253,22 @@ final class SettingsPanel {
             refresh();
         });
         monitor.addView(swMonitor);
+        swSaver = new Switch(act);
+        swSaver.setText("Ahorro con pantalla apagada");
+        swSaver.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        swSaver.setTextColor(ui.p.text);
+        swSaver.setPadding(0, ui.dp(8), 0, 0);
+        swSaver.setChecked(ConfigStore.isMonitorSaverEnabled(act));
+        swSaver.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (updating) return;
+            ConfigStore.setMonitorSaverEnabled(act, isChecked);
+            refresh();
+        });
+        monitor.addView(swSaver);
+        TextView saverNote = ui.muted("Con la pantalla apagada muestrea cada 15 s y consulta Root cada 60 s; al encenderla vuelve a 2 s. Reduce consumo y calor. Desactivalo solo si necesitas el maximo detalle en segundo plano.",
+                12);
+        saverNote.setPadding(ui.dp(4), 0, 0, ui.dp(8));
+        monitor.addView(saverNote);
         TextView monNote = ui.muted("En HyperOS el sistema puede matar procesos en segundo plano. El servicio usa notificacion persistente, START_STICKY, arranque automatico y guarda el registro en archivo; aun asi conviene permitir bateria sin restricciones y Autostart.",
                 12);
         monNote.setPadding(ui.dp(4), 0, 0, ui.dp(8));
@@ -355,6 +372,7 @@ final class SettingsPanel {
         if (!userSeeking) seekSec.setProgress(sec - 15);
         tvSec.setText("Duracion maxima: " + sec + " s");
         swMonitor.setChecked(ConfigStore.isMonitorEnabled(act));
+        swSaver.setChecked(ConfigStore.isMonitorSaverEnabled(act));
         updating = false;
 
         boolean perm = KsuController.hasWriteSecureSettings(act);

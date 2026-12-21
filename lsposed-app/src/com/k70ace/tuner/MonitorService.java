@@ -5,14 +5,17 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -37,6 +40,7 @@ public class MonitorService extends Service {
 
     private final AtomicBoolean rootPollBusy = new AtomicBoolean(false);
     private final AtomicBoolean ksuBusy = new AtomicBoolean(false);
+    private final AtomicBoolean tickScheduled = new AtomicBoolean(false);
     private final LinkedHashSet<String> seenLsp = new LinkedHashSet<>();
     private final LinkedHashSet<String> seenTuner = new LinkedHashSet<>();
     private boolean firstRootPoll = true;
@@ -51,6 +55,10 @@ public class MonitorService extends Service {
     private long lastTempWarnLog = 0L;
     private long lastRootCpuTotal = -1L;
     private long lastRootCpuIdle = -1L;
+    private long lastRootPollAt = 0L;
+    private long lastKsuPollAt = 0L;
+    private long lastHeartbeatSavedAt = 0L;
+    private BroadcastReceiver screenReceiver;
     private int tickCount = 0;
     private boolean loopStarted = false;
 
@@ -87,7 +95,9 @@ public class MonitorService extends Service {
         rootExecutor = Executors.newSingleThreadExecutor();
         sampler = new SystemSampler(this);
         active = true;
+        lastHeartbeatSavedAt = SystemClock.elapsedRealtime();
         createChannel();
+        registerScreenReceiver();
     }
 
     @Override
@@ -118,12 +128,27 @@ public class MonitorService extends Service {
         if (loopStarted) return;
         loopStarted = true;
         bgHandler.removeCallbacks(tickRunnable);
-        bgHandler.post(tickRunnable);
+        tickScheduled.set(false);
+        scheduleTick(0L);
+    }
+
+    private void scheduleTick(long delayMs) {
+        if (!active || bgHandler == null) return;
+        if (!tickScheduled.compareAndSet(false, true)) return;
+        bgHandler.postDelayed(tickRunnable, Math.max(0L, delayMs));
+    }
+
+    /** Intervalo de muestreo: 2 s con pantalla encendida y 15 s con ahorro y pantalla apagada. */
+    private long nextTickDelayMs() {
+        if (!ConfigStore.isMonitorSaverEnabled(this)) return 2000L;
+        MonitorState.Sample s = MonitorState.latestSample();
+        return s == null || s.screenOn ? 2000L : 15000L;
     }
 
     private final Runnable tickRunnable = new Runnable() {
         @Override
         public void run() {
+            tickScheduled.set(false);
             if (!active) return;
             try {
                 doTick();
@@ -131,25 +156,33 @@ public class MonitorService extends Service {
                 MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_MONITOR,
                         "Error en el monitor: " + t);
             }
-            if (active && bgHandler != null) bgHandler.postDelayed(this, 2000L);
+            if (active) scheduleTick(nextTickDelayMs());
         }
     };
 
     private void doTick() {
         tickCount++;
+        long now = SystemClock.elapsedRealtime();
+        boolean saver = ConfigStore.isMonitorSaverEnabled(this);
         MonitorState.Sample s = sampler.sample();
+        boolean screenOn = s.screenOn;
         MonitorState.addSample(s);
         detectChanges(s);
 
         if (tickCount % 2 == 0 || tickCount == 1) {
             updateNotification(s);
         }
-        if (tickCount % 30 == 0) {
+        long heartbeatInterval = saver && !screenOn ? 5L * 60L * 1000L : 60L * 1000L;
+        if (now - lastHeartbeatSavedAt >= heartbeatInterval) {
             saveHeartbeat();
+            lastHeartbeatSavedAt = now;
             MonitorState.lastHeartbeatAt = System.currentTimeMillis();
             MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_MONITOR, heartbeatText(s));
         }
-        if ((tickCount == 2 || tickCount % 3 == 0) && rootPollBusy.compareAndSet(false, true)) {
+        long rootInterval = !saver ? 6000L : (screenOn ? 8000L : 60000L);
+        if ((lastRootPollAt == 0L || now - lastRootPollAt >= rootInterval)
+                && rootPollBusy.compareAndSet(false, true)) {
+            lastRootPollAt = now;
             rootExecutor.execute(new Runnable() {
                 @Override
                 public void run() {
@@ -162,7 +195,10 @@ public class MonitorService extends Service {
                 }
             });
         }
-        if ((tickCount == 1 || tickCount % 10 == 0) && ksuBusy.compareAndSet(false, true)) {
+        long ksuInterval = !saver ? 20000L : (screenOn ? 30000L : 300000L);
+        if ((lastKsuPollAt == 0L || now - lastKsuPollAt >= ksuInterval)
+                && ksuBusy.compareAndSet(false, true)) {
+            lastKsuPollAt = now;
             rootExecutor.execute(new Runnable() {
                 @Override
                 public void run() {
@@ -406,6 +442,38 @@ public class MonitorService extends Service {
                 .putLong(ConfigStore.KEY_MONITOR_LAST_SEEN, System.currentTimeMillis()).apply();
     }
 
+    private void registerScreenReceiver() {
+        try {
+            screenReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (!active) return;
+                    bgHandler.removeCallbacks(tickRunnable);
+                    tickScheduled.set(false);
+                    scheduleTick(0L);
+                }
+            };
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            filter.addAction(Intent.ACTION_SCREEN_OFF);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(screenReceiver, filter);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void unregisterScreenReceiver() {
+        if (screenReceiver == null) return;
+        try {
+            unregisterReceiver(screenReceiver);
+        } catch (Throwable ignored) {
+        }
+        screenReceiver = null;
+    }
+
     private void createChannel() {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm == null) return;
@@ -499,6 +567,8 @@ public class MonitorService extends Service {
         }
         MonitorState.serviceRunning = false;
         MonitorState.notifyListeners();
+        unregisterScreenReceiver();
+        tickScheduled.set(false);
         if (bgHandler != null) bgHandler.removeCallbacksAndMessages(null);
         if (rootExecutor != null) rootExecutor.shutdownNow();
         if (bgThread != null) bgThread.quitSafely();
