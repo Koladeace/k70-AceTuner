@@ -3,7 +3,7 @@
 Modulo combinado **KernelSU + LSPosed** para el **Redmi K70 (`vermeer`)** en Android 17 / HyperOS 4.0.
 Objetivo: mejorar bateria y estabilidad de WiFi/datos sin romper telefono, sin forzar 5 GHz y sin tocar las SIMs.
 
-Version actual: **app / modulo LSPosed v1.1.2 (versionCode 10)** y **modulo KernelSU v1.0.2 (versionCode 102)**.
+Version actual: **app / modulo LSPosed v1.1.3 (versionCode 11)** y **modulo KernelSU v1.0.3 (versionCode 103)**.
 
 ## Componentes
 
@@ -11,7 +11,7 @@ Version actual: **app / modulo LSPosed v1.1.2 (versionCode 10)** y **modulo Kern
 
 Interfaz renovada con tema claro/oscuro (sigue el modo del sistema), cabecera con estado en vivo (bateria en anillo, monitor, permiso, perfil KernelSU y red) y 4 pestanas:
 
-- **Panel**: resumen con bateria, temperatura, CPU, RAM, red y pantalla; **graficos en tiempo real** de los ultimos 10 min (muestreo cada 2 s) de bateria %, temperatura, CPU %, RAM % y red (descarga/subida); tarjeta de wakelocks con interruptor general y ultimos recortes; tarjeta **KernelSU real** (`k70ctl status`: perfil, qdisc, sysctl, ajustes globales) con botones `balanced`, `battery`, `Restaurar` y `Actualizar`; acciones rapidas (**Aplicar ahora**, **Conceder permiso con Root**).
+- **Panel**: resumen con bateria, temperatura, CPU, RAM, red y pantalla; **graficos en tiempo real** de los ultimos 10 min (muestreo cada 2 s) de bateria %, temperatura, CPU %, RAM % y red (descarga/subida); tarjeta de wakelocks con interruptor general y ultimos recortes; tarjeta **KernelSU real** (`k70ctl status`: perfil, modo frio, refresco, qdisc, sysctl, ajustes globales) con botones `balanced`, `battery`, **Modo frio (60 Hz)**, `Restaurar` y `Actualizar`; acciones rapidas (**Aplicar ahora**, **Conceder permiso con Root**).
 - **Registro**: log en tiempo real con filtros (Todos, Wakelock, KSU, Red, Sistema), auto-scroll, copiar, compartir y limpiar.
 - **Ajustes**: interruptores de wakelocks, presets rapidos (30/60/120 s), duracion maxima 15..300 s, **Solo pantalla apagada**, **Excluir procesos auxiliares** (por defecto), etiquetas protegidas editables (Conservador/Estricto/personalizado), **configuracion por app** (maximo propio o eximir), diagnostico (permiso, modulo, LSPosed, monitor, ultimos recortes), monitor en tiempo real y accesos a bateria sin restricciones / Autostart de HyperOS.
 - **Updates**: actualizador via GitHub Releases con verificacion **SHA-256** (campo `digest` de la API), **firma y version** antes de instalar, cancelar descarga, limpiar cache y auto-check al abrir la app (limitado en frecuencia). Instalacion con **Root (KernelSU)** o **instalador normal**.
@@ -28,8 +28,9 @@ Comportamiento del modulo LSPosed:
 - Aplica `fq_codel` en `wlan0`, `rmnet_data0` y `rmnet_data1`.
 - Sysctl: `tcp_fastopen=3`, `tcp_slow_start_after_idle=0`, `tcp_mtu_probing=1`, `tcp_tw_reuse=2`, congestion `cubic` sinon.
 - Ajustes globales del perfil `balanced`: escaneo WiFi siempre apagado, throttling activado, log verbose apagado, datos moviles siempre activos apagado y recomendaciones de red apagadas (`network_recommendations_enabled=-1`; HyperOS ignora el valor `0`).
-- No cambia AOD, refresco de 120 Hz, DNS privado ni SIMs.
+- No cambia AOD, refresco de 120 Hz, DNS privado ni SIMs con el perfil `balanced` por defecto.
 - Perfil `battery` manual: apaga AOD y limita el refresco a 60 Hz.
+- **Modo frio opcional** (desactivado por defecto, independiente de `balanced`): limita el refresco a 60 Hz sin tocar AOD; al desactivarlo restaura el refresco original (120 Hz / automatico). Se activa desde el Panel o con `k70ctl cold on|off`. Desactivalo para jugar si quieres 120 Hz.
 - Respaldos en `/data/adb/k70-tuner/` (`orig.settings`, `orig.sysctl`); se restauran con `k70ctl restore` o al desinstalar el modulo.
 - Canal de actualizacion KernelSU mediante `updateJson` en `module.prop` (`update.json` en este repositorio).
 
@@ -48,7 +49,7 @@ HyperOS mata procesos de apps en segundo plano con frecuencia. Para que el monit
 ## Instalacion
 
 1. Instala el zip del modulo KernelSU desde KernelSU Manager (o `ksud module install`).
-2. Instala el APK de la app `K70Tuner-v1.1.2.apk`.
+2. Instala el APK de la app `K70Tuner-v1.1.3.apk`.
 3. Abre la app y pulsa **Conceder permiso con Root** (o ejecuta):
    ```sh
    su -c "pm grant com.k70ace.tuner android.permission.WRITE_SECURE_SETTINGS"
@@ -69,6 +70,11 @@ HyperOS mata procesos de apps en segundo plano con frecuencia. Para que el monit
   ```sh
   su -c "sh /data/adb/modules/k70_tuner/k70ctl battery"
   su -c "sh /data/adb/modules/k70_tuner/k70ctl balanced"
+  ```
+- Modo frio (60 Hz sin tocar AOD):
+  ```sh
+  su -c "sh /data/adb/modules/k70_tuner/k70ctl cold on"
+  su -c "sh /data/adb/modules/k70_tuner/k70ctl cold off"
   ```
 - Restaurar ajustes originales:
   ```sh
@@ -96,8 +102,8 @@ Requisitos: Android SDK build-tools 36.0.0, platform android-36, JDK 21, Python,
    ```
 4. Actualiza `README.md` y `CHANGELOG.md`, haz commit/push y publica el release con el tag de la version de la app:
    ```powershell
-   gh release create v1.1.2 --repo Koladeace/k70-AceTuner --title "K70 Ace Tuner v1.1.2" --notes-file CHANGELOG.md `
-     "build\K70Tuner-v1.1.2.apk" "build\K70-Ace-Tuner-v1.0.2.zip"
+   gh release create v1.1.3 --repo Koladeace/k70-AceTuner --title "K70 Ace Tuner v1.1.3" --notes-file CHANGELOG.md `
+     "build\K70Tuner-v1.1.3.apk" "build\K70-Ace-Tuner-v1.0.3.zip"
    ```
    El actualizador de la app toma el primer asset `.apk` del release mas reciente.
 

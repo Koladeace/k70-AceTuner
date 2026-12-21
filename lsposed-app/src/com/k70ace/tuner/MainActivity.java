@@ -502,6 +502,44 @@ public class MainActivity extends Activity {
         });
     }
 
+    void applyColdMode(final boolean enabled) {
+        rootExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP,
+                        enabled ? "Activando modo frio (60 Hz)..." : "Desactivando modo frio...");
+                final RootShell.Result r = KsuController.applyColdMode(enabled);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (r.timedOut) {
+                            MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_APP,
+                                    "Modo frio: tiempo de espera agotado con Root");
+                            Toast.makeText(MainActivity.this, "Root no respondio a tiempo", Toast.LENGTH_LONG).show();
+                        } else if (r.code != 0 && !r.output.contains("Modo frio")) {
+                            String detail = firstLine(r.output);
+                            MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_APP,
+                                    "Modo frio fallo: " + (detail.isEmpty() ? "codigo " + r.code : detail));
+                            Toast.makeText(MainActivity.this,
+                                    "No se pudo cambiar el modo frio. Actualiza el modulo KernelSU si sigue fallando.",
+                                    Toast.LENGTH_LONG).show();
+                        } else {
+                            MonitorState.addLog(MonitorState.LEVEL_OK, MonitorState.SRC_APP,
+                                    enabled
+                                            ? "Modo frio activado: refresco maximo 60 Hz (AOD sin cambios)"
+                                            : "Modo frio desactivado: refresco original restaurado");
+                            Toast.makeText(MainActivity.this,
+                                    enabled ? "Modo frio activado (60 Hz, AOD sin cambios)"
+                                            : "Modo frio desactivado: refresco original restaurado",
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                        refreshKsuAsync();
+                    }
+                });
+            }
+        });
+    }
+
     void restoreKsu() {
         rootExecutor.execute(new Runnable() {
             @Override

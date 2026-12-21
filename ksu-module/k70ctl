@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # K70 Ace Tuner control script
-# Uso: sh /data/adb/modules/k70_tuner/k70ctl {status|apply|early|boot|balanced|battery|restore}
+# Uso: sh /data/adb/modules/k70_tuner/k70ctl {status|apply|early|boot|balanced|battery|cold on|off|restore}
 
 MODDIR=${0%/*}
 if [ ! -f "$MODDIR/module.prop" ]; then
@@ -9,6 +9,9 @@ fi
 DATA=/data/adb/k70-tuner
 CFG=$DATA/config
 PROFILE_FILE=$DATA/profile
+COLD_FILE=$DATA/cold_mode
+AOD_FORCED=$DATA/battery_forced
+REFRESH_FORCED=$DATA/refresh_forced
 ORIG_SETTINGS=$DATA/orig.settings
 ORIG_SYSCTL=$DATA/orig.sysctl
 LOG=$DATA/tuner.log
@@ -47,6 +50,7 @@ TCP_MTU_PROBING=1
 EOF
   fi
   [ -f "$PROFILE_FILE" ] || echo balanced > "$PROFILE_FILE"
+  [ -f "$COLD_FILE" ] || echo 0 > "$COLD_FILE"
 }
 
 load_cfg() {
@@ -61,8 +65,10 @@ load_cfg() {
   TCP_SLOW_START_AFTER_IDLE=0
   TCP_MTU_PROBING=1
   . "$CFG"
-  PROFILE=$(cat "$PROFILE_FILE" 2>/dev/null)
+  PROFILE=$(cat "$PROFILE_FILE" 2>/dev/null | tr -d '\r')
   [ -n "$PROFILE" ] || PROFILE=balanced
+  COLD=$(cat "$COLD_FILE" 2>/dev/null | tr -d '\r')
+  [ "$COLD" = "1" ] || COLD=0
 }
 
 get_global() { settings get global "$1" 2>/dev/null | tr -d '\r'; }
@@ -149,7 +155,8 @@ restore_all_settings() {
         ;;
     esac
   done < "$ORIG_SETTINGS"
-  rm -f "$DATA/battery_forced"
+  rm -f "$AOD_FORCED" "$REFRESH_FORCED"
+  echo 0 > "$COLD_FILE"
 }
 
 apply_settings() {
@@ -169,20 +176,43 @@ apply_settings() {
   else
     cmd wifi set-verbose-logging disabled >/dev/null 2>&1 || true
   fi
+  # AOD solo se toca con el perfil battery manual.
+  had_aod_forced=0
+  [ -f "$AOD_FORCED" ] && had_aod_forced=1
   if [ "$PROFILE" = "battery" ]; then
     settings put global ambient_enabled 0 >/dev/null 2>&1
+    touch "$AOD_FORCED"
+    log "Perfil battery: AOD off"
+  elif [ -f "$AOD_FORCED" ]; then
+    restore_setting_key g:ambient_enabled
+    rm -f "$AOD_FORCED"
+    log "Perfil balanced: AOD restaurado"
+  fi
+
+  # Refresco a 60 Hz si el perfil battery o el modo frio estan activos.
+  # Se respalda el valor original y se restaura al desactivar ambos.
+  if [ "$PROFILE" = "battery" ] || [ "$COLD" = "1" ]; then
     settings put system peak_refresh_rate 60 >/dev/null 2>&1
     settings delete system min_refresh_rate >/dev/null 2>&1
-    touch "$DATA/battery_forced"
-    log "Perfil battery: AOD off, refresco max 60Hz"
-  elif [ -f "$DATA/battery_forced" ]; then
-    restore_setting_key g:ambient_enabled
-    restore_setting_key s:peak_refresh_rate
-    restore_setting_key s:min_refresh_rate
-    rm -f "$DATA/battery_forced"
-    log "Perfil balanced: AOD/refresco restaurados"
+    touch "$REFRESH_FORCED"
+    if [ "$COLD" = "1" ] && [ "$PROFILE" != "battery" ]; then
+      log "Modo frio: refresco max 60 Hz (AOD sin cambios)"
+    elif [ "$PROFILE" = "battery" ]; then
+      log "Perfil battery: refresco max 60 Hz"
+    fi
+  else
+    # El marcador antiguo battery_forced tambien forzaba el refresco.
+    need_restore=0
+    [ -f "$REFRESH_FORCED" ] && need_restore=1
+    [ "$had_aod_forced" = "1" ] && need_restore=1
+    if [ "$need_restore" = "1" ]; then
+      restore_setting_key s:peak_refresh_rate
+      restore_setting_key s:min_refresh_rate
+      rm -f "$REFRESH_FORCED"
+      log "Refresco original restaurado"
+    fi
   fi
-  log "Ajustes globales aplicados (perfil $PROFILE)"
+  log "Ajustes globales aplicados (perfil $PROFILE, modo_frio=$COLD)"
 }
 
 ensure_sysctl_orig() {
@@ -291,6 +321,7 @@ cmd_profile() {
     balanced|battery)
       load_cfg
       echo "$p" > "$PROFILE_FILE"
+      PROFILE="$p"
       log "Perfil cambiado a $p"
       apply_sysctl
       ensure_settings_orig
@@ -303,17 +334,41 @@ cmd_profile() {
   esac
 }
 
+cmd_cold() {
+  case "$1" in
+    on|1)
+      echo 1 > "$COLD_FILE"
+      log "Modo frio activado"
+      ;;
+    off|0)
+      echo 0 > "$COLD_FILE"
+      log "Modo frio desactivado"
+      ;;
+    *)
+      echo "Uso: k70ctl cold on|off"
+      exit 1
+      ;;
+  esac
+  load_cfg
+  ensure_settings_orig
+  apply_settings
+}
+
 cmd_restore() {
   rotate_log
   restore_sysctl
   restore_all_settings
+  echo balanced > "$PROFILE_FILE"
   restore_qdisc
   log "Estado original restaurado (reinicia para aplicar qdisc/sysctl al 100%)"
 }
 
 cmd_status() {
   ensure_config
-  PROFILE=$(cat "$PROFILE_FILE" 2>/dev/null)
+  PROFILE=$(cat "$PROFILE_FILE" 2>/dev/null | tr -d '\r')
+  COLD=$(cat "$COLD_FILE" 2>/dev/null | tr -d '\r')
+  [ -n "$PROFILE" ] || PROFILE=balanced
+  [ "$COLD" = "1" ] || COLD=0
   echo "=== K70 Ace Tuner ==="
   echo "Perfil: ${PROFILE:-balanced}"
   echo "--- Sysctl ---"
@@ -330,6 +385,7 @@ cmd_status() {
   done
   echo "peak_refresh_rate=$(settings get system peak_refresh_rate 2>/dev/null)"
   echo "min_refresh_rate=$(settings get system min_refresh_rate 2>/dev/null)"
+  if [ "$COLD" = "1" ]; then echo "modo_frio=ON"; else echo "modo_frio=OFF"; fi
   echo "--- Log reciente ---"
   tail -n 12 "$LOG" 2>/dev/null
 }
@@ -340,9 +396,10 @@ case "$1" in
   apply) cmd_apply ;;
   status) cmd_status ;;
   balanced|battery) cmd_profile "$1" ;;
+  cold) cmd_cold "$2" ;;
   restore) cmd_restore ;;
   *)
-    echo "Uso: k70ctl {status|apply|balanced|battery|restore}"
+    echo "Uso: k70ctl {status|apply|balanced|battery|cold on|off|restore}"
     exit 1
     ;;
 esac

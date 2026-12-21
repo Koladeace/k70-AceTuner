@@ -28,6 +28,7 @@ final class KsuController {
         boolean ok = false;
         String error = "";
         String profile = "balanced";
+        boolean coldMode = false;
         final Map<String, String> sysctl = new LinkedHashMap<>();
         final Map<String, String> settings = new LinkedHashMap<>();
         String wlanQdisc = "";
@@ -130,7 +131,10 @@ final class KsuController {
                 String k = s.substring(0, eq).trim();
                 String v = s.substring(eq + 1).trim();
                 if (section.equals("sysctl")) st.sysctl.put(k, v);
-                else if (section.equals("settings")) st.settings.put(k, v);
+                else if (section.equals("settings")) {
+                    st.settings.put(k, v);
+                    if ("modo_frio".equals(k)) st.coldMode = "ON".equalsIgnoreCase(v);
+                }
             }
         }
         st.recentLog = logs.toString().trim();
@@ -139,6 +143,10 @@ final class KsuController {
     static RootShell.Result applyProfile(String profile) {
         String p = "battery".equals(profile) ? "battery" : "balanced";
         return RootShell.run(CTL + " " + p + " 2>&1", 25);
+    }
+
+    static RootShell.Result applyColdMode(boolean enabled) {
+        return RootShell.run(CTL + " cold " + (enabled ? "on" : "off") + " 2>&1", 25);
     }
 
     static RootShell.Result restore() {

@@ -47,6 +47,7 @@ final class DashboardPanel {
     private TextView tvKsuDetails;
     private Button btnBalanced;
     private Button btnBattery;
+    private Button btnCold;
     private Button btnRestore;
     private Button btnRefreshKsu;
 
@@ -195,7 +196,7 @@ final class DashboardPanel {
 
         // --- KernelSU ---
         LinearLayout ksuCard = ui.card(content, "Modulo KernelSU (red y bateria)",
-                "Perfil balanced por defecto (no toca AOD ni 120 Hz). Battery es manual: AOD off + 60 Hz.");
+                "Perfil balanced por defecto (no toca AOD ni 120 Hz). Battery es manual: AOD off + 60 Hz. Modo frio: baja a 60 Hz sin tocar AOD.");
         tvKsuProfile = ui.text("Perfil: --", 15, ui.p.accentDark, true);
         ksuCard.addView(tvKsuProfile);
         tvKsuDetails = ui.text("Consultando estado con Root...", 12, ui.p.textMuted, false);
@@ -214,6 +215,16 @@ final class DashboardPanel {
         btnBattery.setOnClickListener(v -> act.applyKsuProfile("battery"));
         ksuRow1.addView(btnBattery, ui.lpWeight(1));
         ksuCard.addView(ksuRow1, ui.lpMatchWrap());
+
+        btnCold = ui.button("Modo frio (60 Hz): --", Ui.STYLE_SECONDARY);
+        btnCold.setOnClickListener(v -> {
+            KsuController.Status st = MonitorState.ksuStatus;
+            boolean current = st != null && st.ok && st.coldMode;
+            act.applyColdMode(!current);
+        });
+        LinearLayout.LayoutParams coldLp = ui.lpMatchWrap();
+        coldLp.topMargin = ui.dp(8);
+        ksuCard.addView(btnCold, coldLp);
 
         LinearLayout ksuRow2 = ui.row();
         btnRestore = ui.button("Restaurar", Ui.STYLE_DANGER);
@@ -375,11 +386,20 @@ final class DashboardPanel {
         if (st == null) {
             tvKsuProfile.setText("Perfil: consultando...");
             tvKsuDetails.setText("Root se consulta en segundo plano; si KernelSU pide permiso, aceptalo.");
+            btnCold.setText("Modo frio (60 Hz): --");
+            btnCold.setBackground(ui.rippleStroke(ui.p.surfaceAlt, 14, ui.p.outline));
+            btnCold.setTextColor(ui.p.text);
         } else if (!st.ok) {
             tvKsuProfile.setText("Perfil: sin datos (" + safe(st.error) + ")");
             tvKsuDetails.setText("No se pudo leer k70ctl status. Verifica Root/KernelSU y que el modulo k70_tuner este activo.");
+            btnCold.setText("Modo frio (60 Hz): --");
+            btnCold.setBackground(ui.rippleStroke(ui.p.surfaceAlt, 14, ui.p.outline));
+            btnCold.setTextColor(ui.p.text);
         } else {
             tvKsuProfile.setText("Perfil: " + st.profile);
+            btnCold.setText("Modo frio (60 Hz): " + (st.coldMode ? "ACTIVADO" : "DESACTIVADO"));
+            btnCold.setBackground(ui.ripple(st.coldMode ? ui.p.primaryBg : ui.p.surfaceAlt, 14));
+            btnCold.setTextColor(st.coldMode ? ui.p.primaryText : ui.p.text);
             StringBuilder sb = new StringBuilder();
             sb.append("qdisc wlan0: ").append(shortQdisc(st.wlanQdisc)).append('\n');
             sb.append("sysctl: default_qdisc=").append(val(st.sysctl, "net.core.default_qdisc"))
@@ -387,7 +407,10 @@ final class DashboardPanel {
                     .append(" · mtu_probing=").append(val(st.sysctl, "net.ipv4.tcp_mtu_probing")).append('\n');
             sb.append("globales: recomendaciones_red=").append(val(st.settings, "network_recommendations_enabled"))
                     .append(" · datos_siempre_on=").append(val(st.settings, "mobile_data_always_on"))
-                    .append(" · scan_siempre=").append(val(st.settings, "wifi_scan_always_enabled"));
+                    .append(" · scan_siempre=").append(val(st.settings, "wifi_scan_always_enabled")).append('\n');
+            sb.append("refresco: peak=").append(val(st.settings, "peak_refresh_rate"))
+                    .append(" Hz · min=").append(val(st.settings, "min_refresh_rate"))
+                    .append(" · AOD=").append(val(st.settings, "ambient_enabled"));
             if (!st.moduleVersion.isEmpty()) sb.append('\n').append("Modulo KSU: v").append(st.moduleVersion)
                     .append(" (").append(st.moduleVersionCode).append(")");
             tvKsuDetails.setText(sb.toString());

@@ -1,5 +1,11 @@
 # K70 Ace Tuner - Changelog
 
+## App / modulo LSPosed 1.1.3 (versionCode 11) + Modulo KernelSU 1.0.3 (versionCode 103)
+- **Modo frio opcional (60 Hz)**: boton en el Panel para limitar el refresco a 60 Hz sin tocar AOD ni cambiar el perfil `balanced`. Desactivado por defecto y reversible: al apagarlo restaura `peak_refresh_rate`/`min_refresh_rate` originales. Desactivalo para jugar si quieres 120 Hz.
+- **Perfil battery corregido**: al cambiar de `battery` a `balanced` ahora restaura AOD y refresco en el acto (antes hacia falta un segundo toque o quedaba el estado mezclado).
+- **Restaurar** deja el perfil en `balanced` y desactiva el modo frio, ademas de restaurar los ajustes originales.
+- El Panel KernelSU muestra el estado del modo frio y los valores actuales de refresco/AOD.
+
 ## App / modulo LSPosed 1.1.2 (versionCode 10)
 - **Ahorro con pantalla apagada**: el monitor baja de 2 s a 15 s, las consultas Root de 6-8 s a 60 s y el estado KernelSU de 20-30 s a 5 min cuando la pantalla esta apagada. Al encenderla vuelve al modo en tiempo real.
 - **Menos consumo y calor**: menos despertares del CPU y menos procesos `su`/`logcat` en segundo plano; se mantiene el registro persistente y el servicio en primer plano.
