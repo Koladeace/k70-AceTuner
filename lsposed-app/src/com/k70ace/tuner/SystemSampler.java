@@ -24,6 +24,7 @@ final class SystemSampler {
     private final ActivityManager activityManager;
     private final ConnectivityManager connectivityManager;
     private final PowerManager powerManager;
+    private final ForegroundApp foregroundApp;
     private final ActivityManager.MemoryInfo memInfo = new ActivityManager.MemoryInfo();
 
     private static volatile float rootCpuPct = -1f;
@@ -52,6 +53,7 @@ final class SystemSampler {
         this.activityManager = (ActivityManager) this.ctx.getSystemService(Context.ACTIVITY_SERVICE);
         this.connectivityManager = (ConnectivityManager) this.ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
         this.powerManager = (PowerManager) this.ctx.getSystemService(Context.POWER_SERVICE);
+        this.foregroundApp = new ForegroundApp(this.ctx);
     }
 
     MonitorState.Sample sample() {
@@ -65,6 +67,12 @@ final class SystemSampler {
             s.screenOn = powerManager != null && powerManager.isInteractive();
         } catch (Throwable t) {
             s.screenOn = true;
+        }
+        try {
+            ForegroundApp.State fg = foregroundApp.sample(s.screenOn);
+            s.foregroundPkg = fg.pkg;
+            s.gameForeground = fg.game;
+        } catch (Throwable ignored) {
         }
         return s;
     }
@@ -131,9 +139,10 @@ final class SystemSampler {
         s.batteryCurrentMa = currentMa;
         float volts = voltageMv > 0 ? voltageMv / 1000f : 3.85f;
         s.batteryPowerW = Math.abs(currentMa) / 1000f * volts;
+        s.plugged = plugged != 0;
         s.charging = status == BatteryManager.BATTERY_STATUS_CHARGING
                 || status == BatteryManager.BATTERY_STATUS_FULL
-                || plugged != 0;
+                || (status == 0 && plugged != 0);
         if (s.charging && Math.abs(currentMa) < 50f) {
             // En carga lenta algunos equipos reportan 0; mantener voltaje para el calculo visual.
             s.batteryPowerW = Math.abs(currentMa) / 1000f * volts;

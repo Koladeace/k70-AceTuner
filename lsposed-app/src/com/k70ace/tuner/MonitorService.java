@@ -58,6 +58,21 @@ public class MonitorService extends Service {
     private long lastRootPollAt = 0L;
     private long lastKsuPollAt = 0L;
     private long lastHeartbeatSavedAt = 0L;
+    private Boolean lastNight = null;
+    private boolean nightActiveTick = false;
+    private volatile boolean autoColdLatch = false;
+    private volatile boolean autoColdInit = false;
+    private volatile boolean autoColdPending = false;
+    private volatile boolean autoColdPendingTarget = false;
+    private volatile long autoColdPendingAt = 0L;
+    private volatile long lastAutoColdApplyAt = 0L;
+    private volatile boolean rootGameForeground = false;
+    private long lastGamePollAt = 0L;
+    private Boolean lastGame = null;
+    private int slowChargeTicks = 0;
+    private long lastSlowChargeWarn = 0L;
+    private int pluggedDischargeTicks = 0;
+    private long lastPluggedDischargeWarn = 0L;
     private BroadcastReceiver screenReceiver;
     private int tickCount = 0;
     private boolean loopStarted = false;
@@ -84,6 +99,7 @@ public class MonitorService extends Service {
     public void onCreate() {
         super.onCreate();
         LogFile.init(this);
+        BatteryHistory.init(this);
         if (MonitorState.logSnapshot().isEmpty()) {
             List<MonitorState.LogEntry> history = LogFile.loadTail(180);
             MonitorState.seedLogs(history);
@@ -120,6 +136,21 @@ public class MonitorService extends Service {
             }
             ConfigStore.prefs(this).edit().putLong(ConfigStore.KEY_MONITOR_LAST_SEEN, now).apply();
             startLoop();
+            if (ConfigStore.isAutoColdEnabled(this) && !ForegroundApp.hasUsageAccess(this)) {
+                rootExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            KsuController.grantUsageStats(getApplicationContext());
+                            if (ForegroundApp.hasUsageAccess(getApplicationContext())) {
+                                MonitorState.addLog(MonitorState.LEVEL_OK, MonitorState.SRC_MONITOR,
+                                        "Acceso de uso concedido para detectar juegos en primer plano");
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            }
         }
         return START_STICKY;
     }
@@ -138,11 +169,12 @@ public class MonitorService extends Service {
         bgHandler.postDelayed(tickRunnable, Math.max(0L, delayMs));
     }
 
-    /** Intervalo de muestreo: 2 s con pantalla encendida y 15 s con ahorro y pantalla apagada. */
+    /** Intervalo de muestreo: 2 s con pantalla encendida; 15 s apagada; 30 s en modo noche. */
     private long nextTickDelayMs() {
         if (!ConfigStore.isMonitorSaverEnabled(this)) return 2000L;
         MonitorState.Sample s = MonitorState.latestSample();
-        return s == null || s.screenOn ? 2000L : 15000L;
+        if (s == null || s.screenOn) return 2000L;
+        return nightActiveTick ? 30000L : 15000L;
     }
 
     private final Runnable tickRunnable = new Runnable() {
@@ -167,19 +199,31 @@ public class MonitorService extends Service {
         MonitorState.Sample s = sampler.sample();
         boolean screenOn = s.screenOn;
         MonitorState.addSample(s);
+        boolean nightMode = ConfigStore.isNightModeEnabled(this) && LearningEngine.isNightHour(this, s.time);
+        boolean night = saver && nightMode;
+        if (lastNight == null || lastNight != night) {
+            lastNight = night;
+            MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_MONITOR,
+                    night ? "Modo noche del monitor activo (30 s / Root 2 min con pantalla apagada)"
+                            : (nightMode ? "Modo noche disponible (requiere ahorro con pantalla apagada)" : "Modo noche del monitor inactivo"));
+        }
+        nightActiveTick = night;
+        LearningEngine.record(this, s);
         detectChanges(s);
+        evaluateAutoCold(s);
 
         if (tickCount % 2 == 0 || tickCount == 1) {
             updateNotification(s);
         }
-        long heartbeatInterval = saver && !screenOn ? 5L * 60L * 1000L : 60L * 1000L;
+        long heartbeatInterval = saver && !screenOn
+                ? (night ? 10L : 5L) * 60L * 1000L : 60L * 1000L;
         if (now - lastHeartbeatSavedAt >= heartbeatInterval) {
             saveHeartbeat();
             lastHeartbeatSavedAt = now;
             MonitorState.lastHeartbeatAt = System.currentTimeMillis();
             MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_MONITOR, heartbeatText(s));
         }
-        long rootInterval = !saver ? 6000L : (screenOn ? 8000L : 60000L);
+        long rootInterval = !saver ? 6000L : (screenOn ? 8000L : (night ? 120000L : 60000L));
         if ((lastRootPollAt == 0L || now - lastRootPollAt >= rootInterval)
                 && rootPollBusy.compareAndSet(false, true)) {
             lastRootPollAt = now;
@@ -195,7 +239,7 @@ public class MonitorService extends Service {
                 }
             });
         }
-        long ksuInterval = !saver ? 20000L : (screenOn ? 30000L : 300000L);
+        long ksuInterval = !saver ? 20000L : (screenOn ? 30000L : (night ? 600000L : 300000L));
         if ((lastKsuPollAt == 0L || now - lastKsuPollAt >= ksuInterval)
                 && ksuBusy.compareAndSet(false, true)) {
             lastKsuPollAt = now;
@@ -253,6 +297,152 @@ public class MonitorService extends Service {
             MonitorState.addLog(MonitorState.LEVEL_WARN, MonitorState.SRC_SYSTEM,
                     String.format(Locale.US, "Temperatura alta de bateria: %.1f C", s.batteryTempC));
         }
+        if (s.charging && s.plugged) {
+            float ma = Math.abs(s.batteryCurrentMa);
+            if (ma >= 50f && ma < 400f && s.batteryPct < 92f) {
+                slowChargeTicks++;
+                if (slowChargeTicks >= 3 && now - lastSlowChargeWarn > 30L * 60L * 1000L) {
+                    lastSlowChargeWarn = now;
+                    MonitorState.addLog(MonitorState.LEVEL_WARN, MonitorState.SRC_SYSTEM,
+                            String.format(Locale.US, "Carga lenta detectada (~%.0f mA): revisa cable o cargador", ma));
+                }
+            } else {
+                slowChargeTicks = 0;
+            }
+        } else {
+            slowChargeTicks = 0;
+        }
+        boolean gameNow = s.screenOn && (s.gameForeground || rootGameForeground);
+        if (lastGame == null) {
+            lastGame = gameNow;
+        } else if (lastGame != gameNow) {
+            lastGame = gameNow;
+            if (ConfigStore.isAutoColdEnabled(this)) {
+                String pkg = s.foregroundPkg == null ? "" : s.foregroundPkg;
+                MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_SYSTEM,
+                        gameNow ? "Juego en primer plano" + (pkg.isEmpty() ? "" : ": " + pkg)
+                                + " (modo frio automatico en pausa)"
+                                : "Juego en segundo plano (modo frio automatico reanudado)");
+            }
+        }
+
+        if (s.plugged && !s.charging && s.batteryPct < 99f) {
+            pluggedDischargeTicks++;
+            if (pluggedDischargeTicks >= 5 && now - lastPluggedDischargeWarn > 30L * 60L * 1000L) {
+                lastPluggedDischargeWarn = now;
+                MonitorState.addLog(MonitorState.LEVEL_WARN, MonitorState.SRC_SYSTEM,
+                        "Conectado a corriente pero descargando: revisa cargador, cable o contacto");
+            }
+        } else {
+            pluggedDischargeTicks = 0;
+        }
+    }
+
+    /** Modo frio automatico conservador con histeresis; solo ejecuta Root en transiciones. */
+    private void evaluateAutoCold(MonitorState.Sample s) {
+        long now = SystemClock.elapsedRealtime();
+        KsuController.Status st = MonitorState.ksuStatus;
+        boolean devReady = st != null && st.ok;
+        boolean devAuto = devReady && st.coldAuto;
+        if (autoColdPending) {
+            if ((devReady && devAuto == autoColdPendingTarget) || now - autoColdPendingAt > 45000L) {
+                autoColdPending = false;
+            }
+        }
+        if (devReady) {
+            if (!autoColdInit) {
+                autoColdLatch = devAuto;
+                autoColdInit = true;
+            } else if (!autoColdPending && devAuto != autoColdLatch) {
+                autoColdLatch = devAuto;
+            }
+        }
+        boolean enabled = ConfigStore.isAutoColdEnabled(this);
+        if (!enabled) {
+            rootGameForeground = false;
+            if (autoColdLatch && !autoColdPending
+                    && (lastAutoColdApplyAt == 0L || now - lastAutoColdApplyAt >= 60000L)) {
+                autoColdLatch = false;
+                scheduleAutoCold(false, "desactivado en Ajustes", now);
+            }
+            return;
+        }
+        if (autoColdPending) return;
+        boolean night = ConfigStore.isNightModeEnabled(this) && LearningEngine.isNightHour(this, s.time);
+        boolean game = s.screenOn && (s.gameForeground || rootGameForeground);
+        boolean wantOn = false;
+        String reason = "";
+        if (autoColdLatch) {
+            if (s.charging) {
+                wantOn = false;
+                reason = "cargando";
+            } else if (game) {
+                wantOn = false;
+                reason = "juego en primer plano";
+            } else if (s.batteryTempC >= 39.5f) {
+                wantOn = true;
+                reason = "temperatura";
+            } else if (s.batteryPct <= 33f && !s.plugged) {
+                wantOn = true;
+                reason = "bateria baja";
+            } else if (night && !s.screenOn) {
+                wantOn = true;
+                reason = "franja nocturna";
+            } else {
+                wantOn = false;
+                reason = s.screenOn ? "pantalla encendida" : "condiciones normales";
+            }
+        } else {
+            if (!s.charging && !game) {
+                if (s.batteryTempC >= 42f) {
+                    wantOn = true;
+                    reason = "temperatura";
+                } else if (s.batteryPct < 30f && !s.plugged) {
+                    wantOn = true;
+                    reason = "bateria baja";
+                } else if (night && !s.screenOn) {
+                    wantOn = true;
+                    reason = "franja nocturna";
+                }
+            }
+        }
+        if (wantOn != autoColdLatch) {
+            if (wantOn && lastAutoColdApplyAt != 0L && now - lastAutoColdApplyAt < 90000L) return;
+            autoColdLatch = wantOn;
+            scheduleAutoCold(wantOn, reason, now);
+        }
+    }
+
+    private void scheduleAutoCold(final boolean on, String reason, long now) {
+        lastAutoColdApplyAt = now;
+        autoColdPending = true;
+        autoColdPendingTarget = on;
+        autoColdPendingAt = now;
+        MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_MONITOR,
+                "Modo frio automatico " + (on ? "ON" : "OFF") + ": " + reason);
+        lastKsuPollAt = 0L;
+        if (rootExecutor == null || rootExecutor.isShutdown()) return;
+        rootExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                RootShell.Result r = KsuController.applyColdAuto(on);
+                if (r.timedOut || (r.code != 0 && !r.output.contains("Modo frio"))) {
+                    autoColdPending = false;
+                    lastAutoColdApplyAt = 0L;
+                    MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_MONITOR,
+                            "Modo frio automatico fallo: " + (r.timedOut ? "tiempo agotado" : firstOutputLine(r.output)));
+                }
+            }
+        });
+    }
+
+    private static String firstOutputLine(String text) {
+        if (text == null) return "sin respuesta";
+        for (String line : text.split("\n")) {
+            String t = line.trim();
+            if (!t.isEmpty()) return t.length() > 140 ? t.substring(0, 140) : t;
+        }
+        return "sin respuesta";
     }
 
     private String heartbeatText(MonitorState.Sample s) {
@@ -274,7 +464,24 @@ public class MonitorService extends Service {
     }
 
     private void pollRoot() {
-        KsuController.RootInfo info = KsuController.pollRootInfo();
+        MonitorState.Sample latest = MonitorState.latestSample();
+        boolean needFg = false;
+        if (ConfigStore.isAutoColdEnabled(this) && latest != null && latest.screenOn
+                && !ForegroundApp.hasUsageAccess(this)) {
+            long now = SystemClock.elapsedRealtime();
+            if (lastGamePollAt == 0L || now - lastGamePollAt >= 20000L) {
+                lastGamePollAt = now;
+                needFg = true;
+            }
+        }
+        KsuController.RootInfo info = KsuController.pollRootInfo(needFg);
+        if (needFg) {
+            if (info.ok && info.hasForeground) {
+                rootGameForeground = ForegroundApp.isGamePackage(this, info.foregroundPkg);
+            } else if (info.ok) {
+                rootGameForeground = false;
+            }
+        }
         updateCpuFromRoot(info);
         if (!info.ok) {
             return;
@@ -411,6 +618,7 @@ public class MonitorService extends Service {
         KsuController.Status st = KsuController.fetchStatus();
         MonitorState.ksuStatus = st;
         if (st.ok) {
+            BatteryHistory.record(this, st);
             ksuErrorLogged = false;
             lastKsuError = "";
             applyModuleProp(st.moduleVersion.isEmpty() ? "" : "version=" + st.moduleVersion
@@ -555,6 +763,10 @@ public class MonitorService extends Service {
     @Override
     public void onDestroy() {
         active = false;
+        try {
+            LearningEngine.save(this);
+        } catch (Throwable ignored) {
+        }
         boolean enabled = ConfigStore.isMonitorEnabled(this);
         if (enabled) {
             saveHeartbeat();

@@ -1,6 +1,11 @@
 package com.k70ace.tuner;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -11,6 +16,7 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -24,6 +30,9 @@ import java.util.concurrent.Executors;
  * (Panel, Registro, Ajustes, Updates) y monitor en tiempo real.
  */
 public class MainActivity extends Activity {
+    static final int REQ_EXPORT = 7101;
+    static final int REQ_IMPORT = 7102;
+
     Ui ui;
 
     private FrameLayout contentHost;
@@ -83,6 +92,8 @@ public class MainActivity extends Activity {
             }
         }
         QuickTileService.refresh(this);
+        ColdTileService.refresh(this);
+        ProfileTileService.refresh(this);
     }
 
     private void buildUi() {
@@ -232,6 +243,73 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putInt("k70_tab", currentTab);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        final Uri uri = data.getData();
+        if (requestCode == REQ_EXPORT) {
+            rootExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        BackupManager.writeExport(MainActivity.this, uri);
+                        MonitorState.addLog(MonitorState.LEVEL_OK, MonitorState.SRC_APP,
+                                "Copia exportada: configuracion y registro");
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                Toast.makeText(MainActivity.this, "Copia exportada correctamente", Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    } catch (final Throwable t) {
+                        MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_APP,
+                                "Exportar copia fallo: " + shortError(t));
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                Toast.makeText(MainActivity.this, "No se pudo exportar: " + shortError(t), Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                }
+            });
+        } else if (requestCode == REQ_IMPORT) {
+            rootExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        final String summary = BackupManager.importFromUri(MainActivity.this, uri);
+                        LearningEngine.invalidate();
+                        if (KsuController.hasWriteSecureSettings(MainActivity.this)) {
+                            ConfigStore.syncLocalToGlobal(MainActivity.this);
+                        }
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (ConfigStore.isMonitorEnabled(MainActivity.this)) MonitorService.start(MainActivity.this);
+                                else MonitorService.stop(MainActivity.this);
+                                notifyProvider();
+                                if (settingsPanel != null) settingsPanel.onShown();
+                                refreshAfterSettingChange();
+                                Toast.makeText(MainActivity.this, summary, Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    } catch (final Throwable t) {
+                        MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_APP,
+                                "Importar copia fallo: " + shortError(t));
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                Toast.makeText(MainActivity.this, "No se pudo importar: " + shortError(t), Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                }
+            });
+        }
     }
 
     @Override
@@ -457,6 +535,8 @@ public class MainActivity extends Activity {
                             MonitorState.addLog(MonitorState.LEVEL_WARN, MonitorState.SRC_KSU,
                                     "Sin estado KernelSU: " + (st.error.isEmpty() ? "sin respuesta" : st.error));
                         }
+                        ColdTileService.refresh(MainActivity.this);
+                        ProfileTileService.refresh(MainActivity.this);
                         refreshAfterSettingChange();
                     }
                 });
@@ -610,6 +690,360 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    // ------------------------------------------------------------------
+    // Nuevas acciones: salud/auditor, auto-frio, noche, red, alcance, copias
+    // ------------------------------------------------------------------
+
+    void setAutoColdEnabled(boolean enabled) {
+        ConfigStore.setAutoColdEnabled(this, enabled);
+        MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP,
+                enabled ? "Modo frio automatico activado (solo actuara si conviene)"
+                        : "Modo frio automatico desactivado");
+        if (!enabled) {
+            if (!rootExecutor.isShutdown()) {
+                rootExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        RootShell.Result r = KsuController.applyColdAuto(false);
+                        if (r.timedOut || (r.code != 0 && !r.output.contains("Modo frio"))) {
+                            MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_APP,
+                                    "Modo frio automatico: no se pudo desactivar en el modulo");
+                        }
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                refreshKsuAsync();
+                            }
+                        });
+                    }
+                });
+            }
+        } else {
+            if (!ForegroundApp.hasUsageAccess(this) && !rootExecutor.isShutdown()) {
+                rootExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            KsuController.grantUsageStats(MainActivity.this);
+                            boolean ok = ForegroundApp.hasUsageAccess(MainActivity.this);
+                            MonitorState.addLog(ok ? MonitorState.LEVEL_OK : MonitorState.LEVEL_WARN,
+                                    MonitorState.SRC_APP,
+                                    ok ? "Acceso de uso concedido (deteccion de juegos en primer plano sin Root por tick)"
+                                            : "Sin acceso de uso; la deteccion de juegos usara Root cada ~20 s");
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            }
+            Toast.makeText(this,
+                    "Modo frio automatico activado: solo actuara con bateria <30 %, temperatura >42 C o de noche con pantalla apagada; se apaga al cargar o con un juego en primer plano.",
+                    Toast.LENGTH_LONG).show();
+        }
+        refreshAfterSettingChange();
+        ColdTileService.refresh(this);
+    }
+
+    void setNightModeEnabled(boolean enabled) {
+        ConfigStore.setNightModeEnabled(this, enabled);
+        LearningEngine.invalidate();
+        MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP,
+                enabled ? "Modo noche del monitor activado" : "Modo noche del monitor desactivado");
+        refreshAfterSettingChange();
+    }
+
+    void saveNightWindow(int start, int end) {
+        if (start < 0 || start > 23 || end < 0 || end > 23 || start == end) {
+            Toast.makeText(this, "Franja invalida: usa horas 0-23 y distinto inicio/fin", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ConfigStore.prefs(this).edit()
+                .putInt(ConfigStore.KEY_NIGHT_START, start)
+                .putInt(ConfigStore.KEY_NIGHT_END, end).apply();
+        LearningEngine.invalidate();
+        MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP,
+                String.format(Locale.US, "Ventana nocturna manual: %02d:00-%02d:00", start, end));
+        refreshAfterSettingChange();
+    }
+
+    void resetNightWindow() {
+        ConfigStore.prefs(this).edit()
+                .remove(ConfigStore.KEY_NIGHT_START)
+                .remove(ConfigStore.KEY_NIGHT_END).apply();
+        LearningEngine.invalidate();
+        MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP,
+                "Ventana nocturna: automatica (aprendida o 23:00-07:00)");
+        refreshAfterSettingChange();
+    }
+
+    void runBatteryAudit() {
+        if (rootExecutor.isShutdown()) return;
+        Toast.makeText(this, "Ejecutando auditor de consumo con Root...", Toast.LENGTH_SHORT).show();
+        rootExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final String text = BatteryAuditor.audit();
+                MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP,
+                        "Auditor de consumo ejecutado bajo demanda");
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        showTextDialog("Auditor de consumo", text, "Consumo");
+                    }
+                });
+            }
+        });
+    }
+
+    void showOriginalSettings() {
+        if (rootExecutor.isShutdown()) return;
+        Toast.makeText(this, "Leyendo ajustes originales con Root...", Toast.LENGTH_SHORT).show();
+        rootExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                RootShell.Result r = KsuController.fetchOriginal();
+                final String text;
+                if (r.timedOut) text = "Tiempo de espera agotado al leer los ajustes originales.";
+                else if (r.output.trim().isEmpty()) text = "Sin respuesta de k70ctl orig.";
+                else text = r.output.trim();
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        showTextDialog("Ajustes originales", text, "Ajustes originales");
+                    }
+                });
+            }
+        });
+    }
+
+    void networkDiagnose() {
+        if (rootExecutor.isShutdown()) return;
+        Toast.makeText(this, "Ejecutando diagnostico de red con Root...", Toast.LENGTH_SHORT).show();
+        rootExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                RootShell.Result r = KsuController.networkDiag();
+                final String text;
+                if (r.timedOut) text = "Tiempo de espera agotado en el diagnostico de red.";
+                else if (r.output.trim().isEmpty()) text = "Sin respuesta de k70ctl netdiag.";
+                else text = r.output.trim();
+                MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP,
+                        "Diagnostico de red ejecutado bajo demanda");
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        showTextDialog("Diagnostico de red", text, "Diagnostico de red");
+                    }
+                });
+            }
+        });
+    }
+
+    void networkRepair() {
+        if (rootExecutor.isShutdown()) return;
+        rootExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                MonitorState.addLog(MonitorState.LEVEL_INFO, MonitorState.SRC_APP,
+                        "Reparando red (reaplicando sysctl, qdisc y ajustes)...");
+                final RootShell.Result r = KsuController.networkRepair();
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        boolean ok = !r.timedOut && r.code == 0;
+                        if (ok) {
+                            MonitorState.addLog(MonitorState.LEVEL_OK, MonitorState.SRC_APP,
+                                    "Red reaplicada sin tocar WiFi 5 GHz, SIM 2, AOD ni refresco");
+                            Toast.makeText(MainActivity.this,
+                                    "Red reaplicada (sin tocar 5 GHz, SIM 2, AOD ni refresco)",
+                                    Toast.LENGTH_LONG).show();
+                        } else {
+                            String detail = firstLine(r.output);
+                            MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_APP,
+                                    "Reparar red fallo: " + (r.timedOut ? "tiempo agotado" : (detail.isEmpty() ? "codigo " + r.code : detail)));
+                            Toast.makeText(MainActivity.this,
+                                    "No se pudo reparar la red: " + (r.timedOut ? "tiempo agotado" : detail),
+                                    Toast.LENGTH_LONG).show();
+                        }
+                        refreshKsuAsync();
+                    }
+                });
+            }
+        });
+    }
+
+    void loadScopeAsync(final boolean showToast) {
+        if (rootExecutor.isShutdown()) return;
+        rootExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final LspScope.Result res = LspScope.list(MainActivity.this);
+                applyScopeResult(res);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (settingsPanel != null) settingsPanel.refreshScope();
+                        if (showToast && !res.ok) {
+                            Toast.makeText(MainActivity.this,
+                                    "No se pudo leer el alcance: " + safeError(res.error), Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    void addScopePackage(final String pkg) {
+        if (!LspScope.validPkg(pkg)) {
+            Toast.makeText(this, "Paquete invalido", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (rootExecutor.isShutdown()) return;
+        rootExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final LspScope.Result res = LspScope.add(MainActivity.this, pkg);
+                MonitorState.lspScopeAt = System.currentTimeMillis();
+                if (res.ok) {
+                    applyScopeResult(res);
+                    MonitorState.addLog(MonitorState.LEVEL_OK, MonitorState.SRC_APP,
+                            "Alcance LSPosed: anadida " + pkg + " (requiere reinicio)");
+                } else {
+                    MonitorState.lspScopeError = res.error == null ? "error" : res.error;
+                    MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_APP,
+                            "Alcance LSPosed: fallo al anadir " + pkg + ": " + safeError(res.error));
+                }
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (settingsPanel != null) settingsPanel.refreshScope();
+                        if (res.ok) {
+                            showRebootNotice("App anadida al alcance: " + pkg
+                                    + "\n(Si ya estaba presente, no se duplico.)");
+                        } else {
+                            Toast.makeText(MainActivity.this,
+                                    "No se pudo anadir al alcance: " + safeError(res.error), Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    void removeScopePackage(final String pkg) {
+        if (!LspScope.validPkg(pkg)) {
+            Toast.makeText(this, "Paquete invalido", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (rootExecutor.isShutdown()) return;
+        rootExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final LspScope.Result res = LspScope.remove(MainActivity.this, pkg);
+                MonitorState.lspScopeAt = System.currentTimeMillis();
+                if (res.ok) {
+                    applyScopeResult(res);
+                    MonitorState.addLog(MonitorState.LEVEL_OK, MonitorState.SRC_APP,
+                            "Alcance LSPosed: quitada " + pkg + " (requiere reinicio)");
+                } else {
+                    MonitorState.lspScopeError = res.error == null ? "error" : res.error;
+                    MonitorState.addLog(MonitorState.LEVEL_ERROR, MonitorState.SRC_APP,
+                            "Alcance LSPosed: fallo al quitar " + pkg + ": " + safeError(res.error));
+                }
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (settingsPanel != null) settingsPanel.refreshScope();
+                        if (res.ok) {
+                            showRebootNotice("App quitada del alcance: " + pkg);
+                        } else {
+                            Toast.makeText(MainActivity.this,
+                                    "No se pudo quitar del alcance: " + safeError(res.error), Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void applyScopeResult(LspScope.Result res) {
+        MonitorState.lspScopeAt = System.currentTimeMillis();
+        if (res != null && res.ok) {
+            MonitorState.lspScopePackages = res.packages;
+            MonitorState.lspScopeError = "";
+        } else {
+            MonitorState.lspScopeError = res == null || res.error == null ? "sin respuesta" : res.error;
+            if (res != null && res.packages != null && !res.packages.isEmpty()) {
+                MonitorState.lspScopePackages = res.packages;
+            } else {
+                MonitorState.lspScopePackages = null;
+            }
+        }
+    }
+
+    private void showRebootNotice(String detail) {
+        new AlertDialog.Builder(this)
+                .setTitle("Reinicio requerido")
+                .setMessage(detail + "\n\nLSPosed mantiene el alcance en cache en memoria, por lo que el cambio se aplica tras reiniciar el sistema.\n\nNo se reinicio el proceso lspd para evitar romper la conexion con el system server.")
+                .setPositiveButton("Entendido", null)
+                .show();
+    }
+
+    void exportBackup() {
+        try {
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("application/json");
+            i.putExtra(Intent.EXTRA_TITLE, BackupManager.suggestedName());
+            startActivityForResult(i, REQ_EXPORT);
+        } catch (Throwable t) {
+            Toast.makeText(this, "No se pudo abrir el selector de archivos: " + shortError(t), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    void importBackup() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            startActivityForResult(i, REQ_IMPORT);
+        } catch (Throwable t) {
+            Toast.makeText(this, "No se pudo abrir el selector de archivos: " + shortError(t), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    void showTextDialog(final String title, final String text, final String copyLabel) {
+        TextView tv = ui.text(text == null ? "" : text, 11, ui.p.text, false);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(ui.dp(18), ui.dp(8), ui.dp(18), ui.dp(8));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(tv);
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(sv)
+                .setPositiveButton("Copiar", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        Intents.copyToClipboard(MainActivity.this, copyLabel, text == null ? "" : text);
+                    }
+                })
+                .setNegativeButton("Cerrar", null)
+                .show();
+    }
+
+    private static String shortError(Throwable t) {
+        if (t == null) return "error";
+        String m = t.getMessage();
+        if (m == null || m.trim().isEmpty()) return t.getClass().getSimpleName();
+        m = m.replace('\n', ' ').trim();
+        return m.length() > 140 ? m.substring(0, 140) : m;
+    }
+
+    private static String safeError(String err) {
+        if (err == null || err.trim().isEmpty()) return "sin respuesta";
+        return err.length() > 160 ? err.substring(0, 160) : err;
     }
 
     private static String shortPkg(String pkg) {

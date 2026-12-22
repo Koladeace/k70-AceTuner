@@ -48,8 +48,17 @@ final class SettingsPanel {
 
     private final Switch swMonitor;
     private final Switch swSaver;
+    private final Switch swAutoCold;
+    private final Switch swNightMode;
     private final TextView tvMonitorStatus;
+    private final TextView tvLearning;
+    private final EditText etNightStart;
+    private final EditText etNightEnd;
     private final Button btnBatteryOpt, btnAutostart, btnNotif;
+
+    private final TextView tvScope;
+    private final LinearLayout scopeContainer;
+    private final EditText etScopePkg;
 
     SettingsPanel(MainActivity act) {
         this.act = act;
@@ -172,6 +181,72 @@ final class SettingsPanel {
         btnApply.setOnClickListener(v -> act.forceApplyNow());
         scope.addView(btnApply, ui.lpMatchWrap());
 
+        // 3b) Alcance LSPosed (edicion con Root + aviso de reinicio)
+        LinearLayout scopeCard = ui.card(content, "Alcance LSPosed (requiere reinicio)",
+                "Anade o quita apps del alcance de LSPosed para este modulo. Se edita modules_config.db con Root (con respaldo en /data/local/tmp). LSPosed mantiene el alcance en cache en memoria: el cambio se aplica tras reiniciar el sistema; no se reinicia lspd a mano.");
+        tvScope = ui.text("Alcance: pulsa \"Ver alcance actual\" (consulta Root bajo demanda).", 12, ui.p.textMuted, false);
+        tvScope.setLineSpacing(ui.dp(2), 1.0f);
+        scopeCard.addView(tvScope);
+        scopeContainer = ui.column();
+        scopeContainer.setPadding(0, ui.dp(4), 0, ui.dp(4));
+        scopeCard.addView(scopeContainer, ui.lpMatchWrap());
+        Button btnScopeLoad = ui.button("Ver alcance actual", Ui.STYLE_SECONDARY);
+        btnScopeLoad.setOnClickListener(v -> act.loadScopeAsync(true));
+        LinearLayout.LayoutParams scopeLoadLp = ui.lpMatchWrap();
+        scopeLoadLp.topMargin = ui.dp(6);
+        scopeCard.addView(btnScopeLoad, scopeLoadLp);
+        etScopePkg = ui.input("Paquete: com.ejemplo.app");
+        etScopePkg.setInputType(InputType.TYPE_CLASS_TEXT);
+        LinearLayout.LayoutParams scopePkgLp = ui.lpMatchWrap();
+        scopePkgLp.topMargin = ui.dp(8);
+        scopeCard.addView(etScopePkg, scopePkgLp);
+        Button btnScopeAdd = ui.button("Anadir app al alcance (requiere reinicio)", Ui.STYLE_PRIMARY);
+        btnScopeAdd.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btnScopeAdd.setOnClickListener(v -> confirmAddScope());
+        LinearLayout.LayoutParams scopeAddLp = ui.lpMatchWrap();
+        scopeAddLp.topMargin = ui.dp(8);
+        scopeCard.addView(btnScopeAdd, scopeAddLp);
+        TextView scopeNote = ui.muted("Las apps abiertas siguen leyendo Settings.Global al instante; para que LSPosed empiece a enganchar una app nueva o deje de hacerlo hay que reiniciar. Antes de anadir una app muy sensible (banca, pagos), revisa que el limite de wakelocks no le afecte.",
+                11);
+        scopeNote.setPadding(0, ui.dp(6), 0, 0);
+        scopeCard.addView(scopeNote);
+
+        // 3c) Diagnostico y reparacion de red
+        LinearLayout net = ui.card(content, "Diagnostico y reparacion de red",
+                "Revision y reaplicacion bajo demanda con Root. No toca WiFi 5 GHz, SIM 2, AOD ni refresco.");
+        LinearLayout netRow = ui.row();
+        Button btnNetDiag = ui.button("Diagnostico", Ui.STYLE_SECONDARY);
+        btnNetDiag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btnNetDiag.setOnClickListener(v -> act.networkDiagnose());
+        netRow.addView(btnNetDiag, ui.lpWeight(1));
+        addSpacer(netRow, 8);
+        Button btnNetRepair = ui.button("Reparar red", Ui.STYLE_PRIMARY);
+        btnNetRepair.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btnNetRepair.setOnClickListener(v -> confirmNetworkRepair());
+        netRow.addView(btnNetRepair, ui.lpWeight(1));
+        net.addView(netRow, ui.lpMatchWrap());
+
+        // 3d) Copias y extras
+        LinearLayout extras = ui.card(content, "Copias y extras",
+                "Exporta o importa ajustes y registro en JSON (selector de archivos del sistema). Ver originales muestra el respaldo de ajustes del sistema y sysctl guardado por k70ctl.");
+        LinearLayout extraRow1 = ui.row();
+        Button btnExport = ui.button("Exportar copia", Ui.STYLE_SECONDARY);
+        btnExport.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btnExport.setOnClickListener(v -> act.exportBackup());
+        extraRow1.addView(btnExport, ui.lpWeight(1));
+        addSpacer(extraRow1, 8);
+        Button btnImport = ui.button("Importar copia", Ui.STYLE_SECONDARY);
+        btnImport.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btnImport.setOnClickListener(v -> act.importBackup());
+        extraRow1.addView(btnImport, ui.lpWeight(1));
+        extras.addView(extraRow1, ui.lpMatchWrap());
+        Button btnOrig = ui.button("Ver ajustes originales", Ui.STYLE_GHOST);
+        btnOrig.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btnOrig.setOnClickListener(v -> act.showOriginalSettings());
+        LinearLayout.LayoutParams origLp = ui.lpMatchWrap();
+        origLp.topMargin = ui.dp(4);
+        extras.addView(btnOrig, origLp);
+
         // 4) Etiquetas protegidas
         LinearLayout words = ui.card(content, "Etiquetas protegidas",
                 "Si la etiqueta del wakelock contiene alguna palabra, no se modifica. Se guarda como lista separada por comas.");
@@ -269,6 +344,76 @@ final class SettingsPanel {
                 12);
         saverNote.setPadding(ui.dp(4), 0, 0, ui.dp(8));
         monitor.addView(saverNote);
+
+        swAutoCold = new Switch(act);
+        swAutoCold.setText("Modo frio automatico (opcional)");
+        swAutoCold.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        swAutoCold.setTextColor(ui.p.text);
+        swAutoCold.setPadding(0, ui.dp(8), 0, 0);
+        swAutoCold.setChecked(ConfigStore.isAutoColdEnabled(act));
+        swAutoCold.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (updating) return;
+            act.setAutoColdEnabled(isChecked);
+            refresh();
+        });
+        monitor.addView(swAutoCold);
+        TextView autoColdNote = ui.muted("Desactivado por defecto. Solo activa el limite de refresco a 60 Hz (sin tocar AOD) si la bateria baja de 30 % sin cargador, la temperatura supera 42 C o de noche con pantalla apagada; se desactiva al cargar o con pantalla encendida (salvo temperatura >39.5 C) y siempre que haya un juego en primer plano. Histeresis de 90 s; solo ejecuta Root en transiciones. Para detectar juegos pide una vez acceso de uso por Root (appops).",
+                12);
+        autoColdNote.setPadding(ui.dp(4), 0, 0, ui.dp(8));
+        monitor.addView(autoColdNote);
+
+        swNightMode = new Switch(act);
+        swNightMode.setText("Modo noche del monitor");
+        swNightMode.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        swNightMode.setTextColor(ui.p.text);
+        swNightMode.setPadding(0, ui.dp(8), 0, 0);
+        swNightMode.setChecked(ConfigStore.isNightModeEnabled(act));
+        swNightMode.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (updating) return;
+            act.setNightModeEnabled(isChecked);
+            refresh();
+        });
+        monitor.addView(swNightMode);
+        TextView nightNote = ui.muted("Con ahorro y pantalla apagada dentro de la franja nocturna: muestreo cada 30 s, Root cada 2 min, KSU cada 10 min y latido cada 10 min. Franja por defecto 23:00-07:00; si dejas 00:00-00:00 o pulsas \"Franja aprendida\" se adapta con el aprendizaje local.",
+                12);
+        nightNote.setPadding(ui.dp(4), 0, 0, ui.dp(6));
+        monitor.addView(nightNote);
+
+        LinearLayout nightRow = ui.row();
+        etNightStart = ui.input("Inicio 0-23");
+        etNightStart.setInputType(InputType.TYPE_CLASS_NUMBER);
+        etNightStart.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        nightRow.addView(etNightStart, ui.lpWeight(1));
+        addSpacer(nightRow, 6);
+        etNightEnd = ui.input("Fin 0-23");
+        etNightEnd.setInputType(InputType.TYPE_CLASS_NUMBER);
+        etNightEnd.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        nightRow.addView(etNightEnd, ui.lpWeight(1));
+        addSpacer(nightRow, 6);
+        Button btnNightSave = ui.button("Guardar", Ui.STYLE_SECONDARY);
+        btnNightSave.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btnNightSave.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
+        btnNightSave.setOnClickListener(v -> saveNightWindowFromInputs());
+        nightRow.addView(btnNightSave, ui.lpWeight(0.9f));
+        monitor.addView(nightRow, ui.lpMatchWrap());
+        Button btnNightAuto = ui.button("Franja aprendida (automatica)", Ui.STYLE_GHOST);
+        btnNightAuto.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btnNightAuto.setOnClickListener(v -> {
+            etNightStart.clearFocus();
+            etNightEnd.clearFocus();
+            act.resetNightWindow();
+            refresh();
+            Toast.makeText(act, "Franja nocturna automatica (aprendida o 23:00-07:00)", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams nightAutoLp = ui.lpMatchWrap();
+        nightAutoLp.topMargin = ui.dp(4);
+        monitor.addView(btnNightAuto, nightAutoLp);
+
+        tvLearning = ui.text("", 11, ui.p.textMuted, false);
+        tvLearning.setLineSpacing(ui.dp(2), 1.0f);
+        tvLearning.setPadding(ui.dp(4), ui.dp(8), 0, ui.dp(8));
+        monitor.addView(tvLearning);
+
         TextView monNote = ui.muted("En HyperOS el sistema puede matar procesos en segundo plano. El servicio usa notificacion persistente, START_STICKY, arranque automatico y guarda el registro en archivo; aun asi conviene permitir bateria sin restricciones y Autostart.",
                 12);
         monNote.setPadding(ui.dp(4), 0, 0, ui.dp(8));
@@ -303,6 +448,7 @@ final class SettingsPanel {
         monitor.addView(monRow2, monRow2Lp);
 
         rebuildOverrides();
+        refreshScope();
         refresh();
     }
 
@@ -373,7 +519,14 @@ final class SettingsPanel {
         tvSec.setText("Duracion maxima: " + sec + " s");
         swMonitor.setChecked(ConfigStore.isMonitorEnabled(act));
         swSaver.setChecked(ConfigStore.isMonitorSaverEnabled(act));
+        swAutoCold.setChecked(ConfigStore.isAutoColdEnabled(act));
+        swNightMode.setChecked(ConfigStore.isNightModeEnabled(act));
         updating = false;
+
+        int[] nightWin = LearningEngine.nightWindow(act);
+        if (!etNightStart.hasFocus()) etNightStart.setText(String.valueOf(nightWin[0]));
+        if (!etNightEnd.hasFocus()) etNightEnd.setText(String.valueOf(nightWin[1]));
+        tvLearning.setText(LearningEngine.summary(act));
 
         boolean perm = KsuController.hasWriteSecureSettings(act);
         tvPerm.setText("WRITE_SECURE_SETTINGS: " + (perm ? "concedido" : "FALTA"));
@@ -585,6 +738,125 @@ final class SettingsPanel {
                         etWords.setText(ConfigStore.DEFAULT_PROTECTED_WORDS);
                         rebuildOverrides();
                         refresh();
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void saveNightWindowFromInputs() {
+        String sRaw = etNightStart.getText() == null ? "" : etNightStart.getText().toString().trim();
+        String eRaw = etNightEnd.getText() == null ? "" : etNightEnd.getText().toString().trim();
+        int s, e;
+        try {
+            s = Integer.parseInt(sRaw);
+            e = Integer.parseInt(eRaw);
+        } catch (NumberFormatException ex) {
+            Toast.makeText(act, "Escribe horas numericas (0-23)", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (s < 0 || s > 23 || e < 0 || e > 23 || s == e) {
+            Toast.makeText(act, "Horas entre 0 y 23, inicio distinto de fin", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        etNightStart.clearFocus();
+        etNightEnd.clearFocus();
+        act.saveNightWindow(s, e);
+        refresh();
+        Toast.makeText(act, String.format(Locale.US, "Franja nocturna: %02d:00-%02d:00", s, e), Toast.LENGTH_SHORT).show();
+    }
+
+    void refreshScope() {
+        if (scopeContainer == null || tvScope == null) return;
+        scopeContainer.removeAllViews();
+        List<String> pkgs = MonitorState.lspScopePackages;
+        String err = MonitorState.lspScopeError;
+        if (pkgs == null) {
+            if (err != null && !err.isEmpty() && MonitorState.lspScopeAt > 0L) {
+                tvScope.setText("Alcance: no se pudo leer (" + err + ")");
+                tvScope.setTextColor(ui.p.orange);
+            } else {
+                tvScope.setText("Alcance: pulsa \"Ver alcance actual\" (consulta Root bajo demanda).");
+                tvScope.setTextColor(ui.p.textMuted);
+            }
+            return;
+        }
+        tvScope.setText("Alcance (" + pkgs.size() + " app(s)) · actualizado "
+                + MonitorState.formatTime(MonitorState.lspScopeAt)
+                + "\nLos cambios de alcance requieren reiniciar el sistema.");
+        tvScope.setTextColor(ui.p.text);
+        if (pkgs.isEmpty()) {
+            scopeContainer.addView(ui.muted("Sin apps en el alcance de este modulo.", 12));
+            return;
+        }
+        for (final String pkg : pkgs) {
+            LinearLayout row = ui.row();
+            row.setPadding(0, ui.dp(3), 0, ui.dp(3));
+            TextView tv = ui.text(pkg, 12, ui.p.text, false);
+            row.addView(tv, ui.lpWeight(1));
+            Button del = ui.button("Quitar", Ui.STYLE_DANGER);
+            del.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            del.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6));
+            del.setMinHeight(ui.dp(34));
+            del.setMinimumHeight(ui.dp(34));
+            del.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    confirmRemoveScope(pkg);
+                }
+            });
+            row.addView(del);
+            scopeContainer.addView(row, ui.lpMatchWrap());
+        }
+    }
+
+    private void confirmAddScope() {
+        final String pkg = etScopePkg.getText() == null ? "" : etScopePkg.getText().toString().trim();
+        if (!LspScope.validPkg(pkg)) {
+            Toast.makeText(act, "Paquete invalido (ej. com.ejemplo.app)", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        List<String> pkgs = MonitorState.lspScopePackages;
+        if (pkgs != null && pkgs.contains(pkg)) {
+            Toast.makeText(act, "Esa app ya esta en el alcance", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(act)
+                .setTitle("Anadir al alcance LSPosed")
+                .setMessage("Se anadira " + pkg + " al alcance de K70 Ace Tuner en la base de datos de LSPosed (con Root y respaldo).\n\nLSPosed mantiene el alcance en cache: el cambio se aplica tras reiniciar el sistema.")
+                .setPositiveButton("Anadir", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        etScopePkg.setText("");
+                        act.addScopePackage(pkg);
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void confirmRemoveScope(final String pkg) {
+        new AlertDialog.Builder(act)
+                .setTitle("Quitar del alcance LSPosed")
+                .setMessage("Se quitara " + pkg + " del alcance de K70 Ace Tuner en la base de datos de LSPosed (con Root y respaldo).\n\nLSPosed mantiene el alcance en cache: el cambio se aplica tras reiniciar el sistema.")
+                .setPositiveButton("Quitar", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        act.removeScopePackage(pkg);
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void confirmNetworkRepair() {
+        new AlertDialog.Builder(act)
+                .setTitle("Reparar red")
+                .setMessage("Se reaplicaran sysctl, qdisc (wlan0/rmnet) y los ajustes de red del perfil actual.\n\nNo toca WiFi 5 GHz, SIM 2, AOD ni refresco.\n\nContinuar?")
+                .setPositiveButton("Reparar", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        act.networkRepair();
                     }
                 })
                 .setNegativeButton("Cancelar", null)

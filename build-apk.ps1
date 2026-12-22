@@ -38,8 +38,11 @@ $javacArgs = @('-encoding', 'UTF-8', '-source', '8', '-target', '8', '-classpath
 if ($LASTEXITCODE -ne 0) { throw 'javac fallo' }
 
 Write-Host '== d8 =='
-$classFiles = Get-ChildItem (Join-Path $out 'classes') -Recurse -Filter *.class | ForEach-Object { $_.FullName }
-$d8Args = @('--lib', $platform, '--min-api', '26', '--output', (Join-Path $out 'dex')) + $classFiles
+$classesDir = Join-Path $out 'classes'
+$classesJar = Join-Path $out 'classes.jar'
+& jar cf $classesJar -C $classesDir .
+if ($LASTEXITCODE -ne 0) { throw 'jar fallo' }
+$d8Args = @('--lib', $platform, '--min-api', '26', '--output', (Join-Path $out 'dex'), $classesJar)
 & (Join-Path $bt 'd8.bat') @d8Args
 if ($LASTEXITCODE -ne 0) { throw 'd8 fallo' }
 

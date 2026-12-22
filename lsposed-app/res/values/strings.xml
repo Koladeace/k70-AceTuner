@@ -3,5 +3,7 @@
     <string name="app_name">K70 Ace Tuner</string>
     <string name="xposed_desc">Limita wakelocks parciales de apps seleccionadas para ahorrar bateria en el Redmi K70.</string>
     <string name="tile_label">K70 Limite</string>
+    <string name="tile_cold_label">K70 Frío</string>
+    <string name="tile_profile_label">K70 Perfil</string>
     <string name="fgs_subscription">Monitor en tiempo real de bateria, CPU, RAM, red, wakelocks de LSPosed y estado del modulo KernelSU del Redmi K70.</string>
 </resources>

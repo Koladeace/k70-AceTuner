@@ -54,6 +54,10 @@ final class DashboardPanel {
     private Button btnApplyNow;
     private Button btnGrant;
     private TextView tvPermQuick;
+    private Button btnColdAuto;
+    private TextView tvBatteryHealth;
+    private TextView tvBatteryHistory;
+    private Button btnAudit;
 
     private boolean updatingSwitch = false;
 
@@ -226,6 +230,12 @@ final class DashboardPanel {
         coldLp.topMargin = ui.dp(8);
         ksuCard.addView(btnCold, coldLp);
 
+        btnColdAuto = ui.button("Modo frio automatico: --", Ui.STYLE_SECONDARY);
+        btnColdAuto.setOnClickListener(v -> act.setAutoColdEnabled(!ConfigStore.isAutoColdEnabled(act)));
+        LinearLayout.LayoutParams coldAutoLp = ui.lpMatchWrap();
+        coldAutoLp.topMargin = ui.dp(8);
+        ksuCard.addView(btnColdAuto, coldAutoLp);
+
         LinearLayout ksuRow2 = ui.row();
         btnRestore = ui.button("Restaurar", Ui.STYLE_DANGER);
         btnRestore.setOnClickListener(v -> act.restoreKsu());
@@ -239,6 +249,22 @@ final class DashboardPanel {
         LinearLayout.LayoutParams ksuRow2Lp = ui.lpMatchWrap();
         ksuRow2Lp.topMargin = ui.dp(10);
         ksuCard.addView(ksuRow2, ksuRow2Lp);
+
+        // --- Salud de bateria ---
+        LinearLayout batCard = ui.card(content, "Salud de bateria (informativo)",
+                "Lecturas de sysfs via k70ctl status. El limite de carga del fabricante se muestra pero no se modifica. El historial se guarda cada 30 min con el monitor activo.");
+        tvBatteryHealth = ui.text("Consultando con Root...", 12, ui.p.textMuted, false);
+        tvBatteryHealth.setLineSpacing(ui.dp(3), 1.0f);
+        batCard.addView(tvBatteryHealth);
+        tvBatteryHistory = ui.text("", 12, ui.p.textMuted, false);
+        tvBatteryHistory.setPadding(0, ui.dp(6), 0, ui.dp(8));
+        batCard.addView(tvBatteryHistory);
+        btnAudit = ui.button("Auditor de consumo (bajo demanda)", Ui.STYLE_PRIMARY);
+        btnAudit.setOnClickListener(v -> act.runBatteryAudit());
+        batCard.addView(btnAudit, ui.lpMatchWrap());
+        TextView auditNote = ui.muted("El auditor ejecuta dumpsys batterystats con Root solo cuando lo pides; no se ejecuta en segundo plano.", 11);
+        auditNote.setPadding(0, ui.dp(6), 0, 0);
+        batCard.addView(auditNote);
 
         // --- Acciones rapidas ---
         LinearLayout quickCard = ui.card(content, "Acciones rapidas",
@@ -410,11 +436,24 @@ final class DashboardPanel {
                     .append(" · scan_siempre=").append(val(st.settings, "wifi_scan_always_enabled")).append('\n');
             sb.append("refresco: peak=").append(val(st.settings, "peak_refresh_rate"))
                     .append(" Hz · min=").append(val(st.settings, "min_refresh_rate"))
-                    .append(" · AOD=").append(val(st.settings, "ambient_enabled"));
+                    .append(" · AOD=").append(val(st.settings, "ambient_enabled")).append('\n');
+            sb.append("modo frio: efectivo=").append(st.coldMode ? "ON" : "OFF")
+                    .append(" · manual=").append(st.coldManual ? "ON" : "OFF")
+                    .append(" · auto=").append(st.coldAuto ? "ON" : "OFF");
             if (!st.moduleVersion.isEmpty()) sb.append('\n').append("Modulo KSU: v").append(st.moduleVersion)
                     .append(" (").append(st.moduleVersionCode).append(")");
             tvKsuDetails.setText(sb.toString());
         }
+        updateBatteryInfo(st);
+
+        boolean autoColdPref = ConfigStore.isAutoColdEnabled(act);
+        boolean coldAutoOn = st != null && st.ok && st.coldAuto;
+        btnColdAuto.setText("Modo frio automatico (app): " + (autoColdPref ? "ACTIVADO" : "DESACTIVADO")
+                + (coldAutoOn ? " · frio auto ON" : ""));
+        btnColdAuto.setBackground(ui.rippleStroke(autoColdPref ? ui.p.chipBg : ui.p.surfaceAlt, 14,
+                autoColdPref ? ui.p.accentDark : ui.p.outline));
+        btnColdAuto.setTextColor(autoColdPref ? ui.p.chipText : ui.p.text);
+        tvBatteryHistory.setText(BatteryHistory.summary(act));
 
         // Permiso / acciones
         boolean hasPerm = KsuController.hasWriteSecureSettings(act);
@@ -422,6 +461,78 @@ final class DashboardPanel {
                 + " · notificaciones: " + (Diagnostics.hasPostNotifications(act) ? "OK" : "sin permiso"));
         tvPermQuick.setTextColor(hasPerm ? ui.p.green : ui.p.orange);
         btnGrant.setText(hasPerm ? "Verificar permiso con Root" : "Conceder permiso con Root");
+    }
+
+    private void updateBatteryInfo(KsuController.Status st) {
+        if (st == null || !st.ok) {
+            tvBatteryHealth.setText("Salud: sin datos (Root/KernelSU no respondio aun)");
+            tvBatteryHealth.setTextColor(ui.p.textMuted);
+            return;
+        }
+        java.util.Map<String, String> b = st.battery;
+        if (b == null || b.isEmpty()) {
+            tvBatteryHealth.setText("Salud: el modulo no devolvio la seccion de bateria (actualiza el modulo KernelSU)");
+            tvBatteryHealth.setTextColor(ui.p.orange);
+            return;
+        }
+        String health = val(b, "health");
+        String cycles = val(b, "cycle_count");
+        String full = val(b, "charge_full_uah");
+        String design = val(b, "charge_full_design_uah");
+        String pct = val(b, "salud_pct");
+        String cap = val(b, "capacity");
+        String status = val(b, "status");
+        String tempDec = val(b, "temp_decic");
+        String curr = val(b, "current_now_ua");
+        String volt = val(b, "voltage_now_uv");
+        String ccl = val(b, "charge_control_limit");
+        String cclMax = val(b, "charge_control_limit_max");
+        StringBuilder sb = new StringBuilder();
+        sb.append("Salud: ").append(health).append(" · ciclos: ").append(cycles);
+        if (!"--".equals(pct)) sb.append(" · capacidad ").append(pct).append("%");
+        if (!"--".equals(full) && !"--".equals(design)) {
+            sb.append(" (").append(uahToMah(full)).append(" / ").append(uahToMah(design)).append(" mAh)");
+        }
+        sb.append('\n').append("Carga: ").append(cap).append("% · ").append(status)
+                .append(" · ").append(decicToC(tempDec)).append(" C")
+                .append(" · ").append(uaToMa(curr)).append(" mA")
+                .append(" · ").append(uvToV(volt)).append(" V");
+        sb.append('\n').append("Limite de carga: ").append(ccl).append(" / ").append(cclMax)
+                .append(" (solo informativo; no se modifica)");
+        tvBatteryHealth.setText(sb.toString());
+        tvBatteryHealth.setTextColor(ui.p.text);
+    }
+
+    private static String uahToMah(String uah) {
+        try {
+            return String.format(Locale.US, "%.0f", Long.parseLong(uah.trim()) / 1000.0);
+        } catch (Throwable t) {
+            return "--";
+        }
+    }
+
+    private static String decicToC(String decic) {
+        try {
+            return String.format(Locale.US, "%.1f", Long.parseLong(decic.trim()) / 10.0);
+        } catch (Throwable t) {
+            return "--";
+        }
+    }
+
+    private static String uaToMa(String ua) {
+        try {
+            return String.format(Locale.US, "%.0f", Long.parseLong(ua.trim()) / 1000.0);
+        } catch (Throwable t) {
+            return "--";
+        }
+    }
+
+    private static String uvToV(String uv) {
+        try {
+            return String.format(Locale.US, "%.2f", Long.parseLong(uv.trim()) / 1000000.0);
+        } catch (Throwable t) {
+            return "--";
+        }
     }
 
     private static String batterySub(MonitorState.Sample s) {

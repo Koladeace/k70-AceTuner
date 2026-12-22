@@ -40,7 +40,10 @@ final class MonitorState {
         float netTxKBps;
         boolean screenOn;
         boolean charging;
+        boolean plugged;
         String netType = "";
+        String foregroundPkg = "";
+        boolean gameForeground = false;
     }
 
     static final class LogEntry {
@@ -73,6 +76,9 @@ final class MonitorState {
     static volatile long lastHeartbeatAt = 0L;
     static volatile String lastLogMessage = "";
     static volatile String lsposedStatus = "Sin datos";
+    static volatile List<String> lspScopePackages = null;
+    static volatile String lspScopeError = "";
+    static volatile long lspScopeAt = 0L;
 
     private MonitorState() {
     }

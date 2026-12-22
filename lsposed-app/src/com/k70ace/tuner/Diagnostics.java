@@ -121,10 +121,19 @@ final class Diagnostics {
                 sb.append("sysctl=").append(st.sysctl).append('\n');
                 sb.append("qdisc_wlan0=").append(st.wlanQdisc).append('\n');
                 sb.append("globales=").append(st.settings).append('\n');
+                sb.append("modo_frio=").append(st.coldMode ? "ON" : "OFF")
+                        .append(" manual=").append(st.coldManual ? "ON" : "OFF")
+                        .append(" auto=").append(st.coldAuto ? "ON" : "OFF").append('\n');
+                sb.append("bateria=").append(st.battery).append('\n');
             }
         } else {
             sb.append("estado=(sin consultar)\n");
         }
+        sb.append("auto_cold_app=").append(ConfigStore.isAutoColdEnabled(ctx) ? 1 : 0).append('\n');
+        sb.append("night_mode_app=").append(ConfigStore.isNightModeEnabled(ctx) ? 1 : 0).append('\n');
+        sb.append("night_window=").append(LearningEngine.nightWindow(ctx)[0]).append('-')
+                .append(LearningEngine.nightWindow(ctx)[1]).append('\n');
+        sb.append(BatteryHistory.summary(ctx)).append('\n');
         sb.append('\n');
 
         sb.append("--- LSPosed / wakelocks ---\n");

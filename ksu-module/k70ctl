@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # K70 Ace Tuner control script
-# Uso: sh /data/adb/modules/k70_tuner/k70ctl {status|apply|early|boot|balanced|battery|cold on|off|restore}
+# Uso: sh /data/adb/modules/k70_tuner/k70ctl {status|apply|early|boot|balanced|battery|cold on|off|auto on|off|orig|netdiag|netrepair|restore}
 
 MODDIR=${0%/*}
 if [ ! -f "$MODDIR/module.prop" ]; then
@@ -10,6 +10,7 @@ DATA=/data/adb/k70-tuner
 CFG=$DATA/config
 PROFILE_FILE=$DATA/profile
 COLD_FILE=$DATA/cold_mode
+COLD_AUTO_FILE=$DATA/cold_auto
 AOD_FORCED=$DATA/battery_forced
 REFRESH_FORCED=$DATA/refresh_forced
 ORIG_SETTINGS=$DATA/orig.settings
@@ -51,6 +52,19 @@ EOF
   fi
   [ -f "$PROFILE_FILE" ] || echo balanced > "$PROFILE_FILE"
   [ -f "$COLD_FILE" ] || echo 0 > "$COLD_FILE"
+  [ -f "$COLD_AUTO_FILE" ] || echo 0 > "$COLD_AUTO_FILE"
+}
+
+read_cold_flags() {
+  COLD_MANUAL=$(cat "$COLD_FILE" 2>/dev/null | tr -d '\r')
+  [ "$COLD_MANUAL" = "1" ] || COLD_MANUAL=0
+  COLD_AUTO=$(cat "$COLD_AUTO_FILE" 2>/dev/null | tr -d '\r')
+  [ "$COLD_AUTO" = "1" ] || COLD_AUTO=0
+  if [ "$COLD_MANUAL" = "1" ] || [ "$COLD_AUTO" = "1" ]; then
+    COLD=1
+  else
+    COLD=0
+  fi
 }
 
 load_cfg() {
@@ -67,8 +81,7 @@ load_cfg() {
   . "$CFG"
   PROFILE=$(cat "$PROFILE_FILE" 2>/dev/null | tr -d '\r')
   [ -n "$PROFILE" ] || PROFILE=balanced
-  COLD=$(cat "$COLD_FILE" 2>/dev/null | tr -d '\r')
-  [ "$COLD" = "1" ] || COLD=0
+  read_cold_flags
 }
 
 get_global() { settings get global "$1" 2>/dev/null | tr -d '\r'; }
@@ -157,10 +170,10 @@ restore_all_settings() {
   done < "$ORIG_SETTINGS"
   rm -f "$AOD_FORCED" "$REFRESH_FORCED"
   echo 0 > "$COLD_FILE"
+  echo 0 > "$COLD_AUTO_FILE"
 }
 
-apply_settings() {
-  ensure_settings_orig
+apply_network_settings() {
   settings put global wifi_scan_always_enabled "$WIFI_SCAN_ALWAYS" >/dev/null 2>&1
   settings put global wifi_scan_throttle_enabled "$WIFI_SCAN_THROTTLE" >/dev/null 2>&1
   settings put global mobile_data_always_on "$MOBILE_DATA_ALWAYS_ON" >/dev/null 2>&1
@@ -176,6 +189,11 @@ apply_settings() {
   else
     cmd wifi set-verbose-logging disabled >/dev/null 2>&1 || true
   fi
+}
+
+apply_settings() {
+  ensure_settings_orig
+  apply_network_settings
   # AOD solo se toca con el perfil battery manual.
   had_aod_forced=0
   [ -f "$AOD_FORCED" ] && had_aod_forced=1
@@ -189,14 +207,14 @@ apply_settings() {
     log "Perfil balanced: AOD restaurado"
   fi
 
-  # Refresco a 60 Hz si el perfil battery o el modo frio estan activos.
+  # Refresco a 60 Hz si el perfil battery o el modo frio efectivo (manual o auto) estan activos.
   # Se respalda el valor original y se restaura al desactivar ambos.
   if [ "$PROFILE" = "battery" ] || [ "$COLD" = "1" ]; then
     settings put system peak_refresh_rate 60 >/dev/null 2>&1
     settings delete system min_refresh_rate >/dev/null 2>&1
     touch "$REFRESH_FORCED"
     if [ "$COLD" = "1" ] && [ "$PROFILE" != "battery" ]; then
-      log "Modo frio: refresco max 60 Hz (AOD sin cambios)"
+      log "Modo frio: refresco max 60 Hz (manual=$COLD_MANUAL auto=$COLD_AUTO)"
     elif [ "$PROFILE" = "battery" ]; then
       log "Perfil battery: refresco max 60 Hz"
     fi
@@ -212,7 +230,7 @@ apply_settings() {
       log "Refresco original restaurado"
     fi
   fi
-  log "Ajustes globales aplicados (perfil $PROFILE, modo_frio=$COLD)"
+  log "Ajustes globales aplicados (perfil $PROFILE, modo_frio=$COLD manual=$COLD_MANUAL auto=$COLD_AUTO)"
 }
 
 ensure_sysctl_orig() {
@@ -335,23 +353,108 @@ cmd_profile() {
 }
 
 cmd_cold() {
-  case "$1" in
-    on|1)
-      echo 1 > "$COLD_FILE"
-      log "Modo frio activado"
+  kind="$1"
+  val="$2"
+  case "$kind" in
+    auto)
+      case "$val" in
+        on|1)
+          echo 1 > "$COLD_AUTO_FILE"
+          log "Modo frio automatico: disparo ON"
+          ;;
+        off|0)
+          echo 0 > "$COLD_AUTO_FILE"
+          log "Modo frio automatico: disparo OFF"
+          ;;
+        *)
+          echo "Uso: k70ctl cold [auto] on|off"
+          exit 1
+          ;;
+      esac
       ;;
-    off|0)
-      echo 0 > "$COLD_FILE"
-      log "Modo frio desactivado"
+    on|off|1|0)
+      case "$kind" in
+        on|1)
+          echo 1 > "$COLD_FILE"
+          log "Modo frio manual activado"
+          ;;
+        off|0)
+          echo 0 > "$COLD_FILE"
+          log "Modo frio manual desactivado"
+          ;;
+      esac
       ;;
     *)
-      echo "Uso: k70ctl cold on|off"
+      echo "Uso: k70ctl cold [auto] on|off"
       exit 1
       ;;
   esac
   load_cfg
   ensure_settings_orig
   apply_settings
+}
+
+cmd_orig() {
+  echo "=== Ajustes originales (respaldo) ==="
+  echo "--- Ajustes del sistema ---"
+  if [ -f "$ORIG_SETTINGS" ]; then
+    cat "$ORIG_SETTINGS" 2>/dev/null
+  else
+    echo "(sin respaldo todavia; se guarda al aplicar el perfil)"
+  fi
+  echo "--- Sysctl original ---"
+  if [ -f "$ORIG_SYSCTL" ]; then
+    cat "$ORIG_SYSCTL" 2>/dev/null
+  else
+    echo "(sin respaldo todavia; se guarda al aplicar el perfil)"
+  fi
+}
+
+cmd_netdiag() {
+  ensure_config
+  load_cfg
+  echo "=== Diagnostico de red ==="
+  echo "--- Ajustes ---"
+  echo "wifi_on=$(get_global wifi_on)"
+  echo "airplane_mode_on=$(get_global airplane_mode_on)"
+  echo "mobile_data=$(get_global mobile_data)"
+  echo "mobile_data_always_on=$(get_global mobile_data_always_on)"
+  echo "network_recommendations_enabled=$(get_global network_recommendations_enabled)"
+  echo "wifi_scan_always_enabled=$(get_global wifi_scan_always_enabled)"
+  echo "wifi_scan_throttle_enabled=$(get_global wifi_scan_throttle_enabled)"
+  echo "wifi_verbose_logging_enabled=$(get_global wifi_verbose_logging_enabled)"
+  echo "private_dns_mode=$(get_global private_dns_mode)"
+  echo "--- Sysctl ---"
+  for k in net.core.default_qdisc net.ipv4.tcp_fastopen net.ipv4.tcp_slow_start_after_idle net.ipv4.tcp_mtu_probing; do
+    echo "$k=$(sysctl -n "$k" 2>/dev/null)"
+  done
+  echo "--- Qdisc wlan0 ---"
+  tc qdisc show dev wlan0 2>/dev/null | head -n 2
+  echo "--- Interfaz wlan0 ---"
+  if command -v ip >/dev/null 2>&1; then
+    ip -4 addr show wlan0 2>/dev/null | head -n 4
+  fi
+  echo "--- Estado WiFi ---"
+  cmd wifi status 2>/dev/null | grep -E "Wi-Fi is|SSID|BSSID|RSSI|Link speed|Frequency|IP address|reachability|supplicant" | head -n 8
+  echo "--- Datos moviles ---"
+  echo "operador=$(getprop gsm.operator.alpha 2>/dev/null)"
+  echo "sim_state=$(getprop gsm.sim.state 2>/dev/null)"
+  echo "--- Ruta por defecto ---"
+  if command -v ip >/dev/null 2>&1; then
+    ip route show default 2>/dev/null | head -n 3
+  fi
+}
+
+cmd_netrepair() {
+  load_cfg
+  rotate_log
+  apply_sysctl
+  ensure_settings_orig
+  apply_network_settings
+  apply_qdisc
+  log "Reparacion de red aplicada (sin tocar 5 GHz, SIM 2, AOD ni refresco)"
+  echo "Red reaplicada: sysctl, qdisc y ajustes de red."
+  echo "No se tocaron WiFi 5 GHz, SIM 2, AOD ni refresco."
 }
 
 cmd_restore() {
@@ -363,12 +466,17 @@ cmd_restore() {
   log "Estado original restaurado (reinicia para aplicar qdisc/sysctl al 100%)"
 }
 
+batt_val() {
+  v=$(cat "/sys/class/power_supply/battery/$1" 2>/dev/null | tr -d '\r\n')
+  [ -n "$v" ] || v="--"
+  echo "$v"
+}
+
 cmd_status() {
   ensure_config
   PROFILE=$(cat "$PROFILE_FILE" 2>/dev/null | tr -d '\r')
-  COLD=$(cat "$COLD_FILE" 2>/dev/null | tr -d '\r')
   [ -n "$PROFILE" ] || PROFILE=balanced
-  [ "$COLD" = "1" ] || COLD=0
+  read_cold_flags
   echo "=== K70 Ace Tuner ==="
   echo "Perfil: ${PROFILE:-balanced}"
   echo "--- Sysctl ---"
@@ -379,6 +487,40 @@ cmd_status() {
   tc qdisc show dev wlan0 2>/dev/null | head -n 4
   echo "--- Qdisc rmnet_data0 ---"
   tc qdisc show dev rmnet_data0 2>/dev/null | head -n 4
+  echo "--- Bateria ---"
+  B_HEALTH=$(batt_val health)
+  B_CYCLES=$(batt_val cycle_count)
+  B_FULL=$(batt_val charge_full)
+  B_DESIGN=$(batt_val charge_full_design)
+  B_CAP=$(batt_val capacity)
+  B_STATUS=$(batt_val status)
+  B_TEMP=$(batt_val temp)
+  B_CURR=$(batt_val current_now)
+  B_VOLT=$(batt_val voltage_now)
+  B_CCL=$(batt_val charge_control_limit)
+  B_CCLMAX=$(batt_val charge_control_limit_max)
+  B_SALUD=--
+  case "$B_FULL" in
+    ''|*[!0-9]*) ;;
+    *)
+      case "$B_DESIGN" in
+        ''|*[!0-9]*) ;;
+        *) [ "$B_DESIGN" -gt 0 ] 2>/dev/null && B_SALUD=$((B_FULL * 100 / B_DESIGN)) ;;
+      esac
+      ;;
+  esac
+  echo "health=$B_HEALTH"
+  echo "cycle_count=$B_CYCLES"
+  echo "charge_full_uah=$B_FULL"
+  echo "charge_full_design_uah=$B_DESIGN"
+  echo "salud_pct=$B_SALUD"
+  echo "capacity=$B_CAP"
+  echo "status=$B_STATUS"
+  echo "temp_decic=$B_TEMP"
+  echo "current_now_ua=$B_CURR"
+  echo "voltage_now_uv=$B_VOLT"
+  echo "charge_control_limit=$B_CCL"
+  echo "charge_control_limit_max=$B_CCLMAX"
   echo "--- Ajustes globales ---"
   for k in wifi_scan_always_enabled wifi_scan_throttle_enabled mobile_data_always_on network_recommendations_enabled wifi_verbose_logging_enabled ambient_enabled; do
     echo "$k=$(settings get global "$k" 2>/dev/null)"
@@ -386,6 +528,8 @@ cmd_status() {
   echo "peak_refresh_rate=$(settings get system peak_refresh_rate 2>/dev/null)"
   echo "min_refresh_rate=$(settings get system min_refresh_rate 2>/dev/null)"
   if [ "$COLD" = "1" ]; then echo "modo_frio=ON"; else echo "modo_frio=OFF"; fi
+  if [ "$COLD_MANUAL" = "1" ]; then echo "modo_frio_manual=ON"; else echo "modo_frio_manual=OFF"; fi
+  if [ "$COLD_AUTO" = "1" ]; then echo "modo_frio_auto=ON"; else echo "modo_frio_auto=OFF"; fi
   echo "--- Log reciente ---"
   tail -n 12 "$LOG" 2>/dev/null
 }
@@ -396,10 +540,13 @@ case "$1" in
   apply) cmd_apply ;;
   status) cmd_status ;;
   balanced|battery) cmd_profile "$1" ;;
-  cold) cmd_cold "$2" ;;
+  cold) cmd_cold "$2" "$3" ;;
+  orig) cmd_orig ;;
+  netdiag) cmd_netdiag ;;
+  netrepair) cmd_netrepair ;;
   restore) cmd_restore ;;
   *)
-    echo "Uso: k70ctl {status|apply|balanced|battery|cold on|off|restore}"
+    echo "Uso: k70ctl {status|apply|balanced|battery|cold [auto] on|off|orig|netdiag|netrepair|restore}"
     exit 1
     ;;
 esac

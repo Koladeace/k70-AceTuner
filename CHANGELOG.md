@@ -1,5 +1,19 @@
 # K70 Ace Tuner - Changelog
 
+## App / modulo LSPosed 1.2.0 (versionCode 12) + Modulo KernelSU 1.1.0 (versionCode 110)
+- **Salud de bateria**: `k70ctl status` anade seccion de bateria (salud, ciclos, capacidad, temperatura, corriente, tension, limite de carga informativo) y la app muestra tarjeta con salud estimada, ciclos e historial de 24 h (`files/battery_history.csv`, max. 200 lineas, cada 30 min).
+- **Auditor de consumo bajo demanda**: boton en el Panel que ejecuta `dumpsys batterystats --checkin` con Root y resume el consumo estimado por app; nunca se ejecuta en segundo plano.
+- **Modo frio automatico**: desactivado por defecto y separado del modo manual (`cold_auto` / `cold_mode`). Actua con bateria <30 % sin cargador, temperatura >=42 C o de noche con pantalla apagada; histeresis (39.5 C / 33 %, 90 s). **Se apaga al cargar y con un juego en primer plano** (deteccion con `UsageStatsManager` usando `PACKAGE_USAGE_STATS` concedido por Root, con respaldo Root ligero cada ~20 s si no hay acceso de uso). Boton en Panel/Ajustes y `k70ctl cold auto on|off`.
+- **Modo noche del monitor**: con ahorro y pantalla apagada en la franja nocturna (23:00-07:00 por defecto, personalizable) baja a 30 s, Root 2 min, KernelSU ~10 min y latido ~10 min.
+- **Aprendizaje local** (`files/learning.json`): agrega muestras por hora y ajusta la franja nocturna solo con datos suficientes; guardado cada ~5 min y al cerrar.
+- **Diagnostico de red**: `k70ctl netdiag` y `netrepair` (tambien en Ajustes) revisan y reparan de forma segura el estado de red sin tocar SIMs ni forzar 5 GHz.
+- **Alcance LSPosed desde la app**: consultar/anadir/quitar paquetes del alcance de `com.k70ace.tuner` via Root y helper SQLite (`assets/lsp_scope.dex`), con respaldo de la DB en `/data/local/tmp/k70_lsp_scope_backup.db`. Aviso claro de que el cambio se aplica tras **reiniciar**; no se relanza `lspd`.
+- **Copias de seguridad JSON** (exportar/importar via SAF): configuracion global, ajustes locales del monitor/modo noche y hasta 300 lineas de registro.
+- **Ajustes originales**: `k70ctl orig` muestra el respaldo original y `k70ctl restore` restaura ajustes, perfil `balanced` y limpia `cold_mode`/`cold_auto`.
+- **Nuevos tiles**: "K70 Frio" (modo frio manual) y "K70 Perfil" (alterna `balanced`/`battery`), ademas de "K70 Limite".
+- **Diagnostico y registro** ampliados con bateria, auto-frio, modo noche, historial y eventos de juego en primer plano (solo con auto-frio activo, sin ruido).
+- **Compilacion**: `build-apk.ps1` empaqueta las clases en `classes.jar` antes de `d8` para evitar limites de longitud de linea.
+
 ## App / modulo LSPosed 1.1.3 (versionCode 11) + Modulo KernelSU 1.0.3 (versionCode 103)
 - **Modo frio opcional (60 Hz)**: boton en el Panel para limitar el refresco a 60 Hz sin tocar AOD ni cambiar el perfil `balanced`. Desactivado por defecto y reversible: al apagarlo restaura `peak_refresh_rate`/`min_refresh_rate` originales. Desactivalo para jugar si quieres 120 Hz.
 - **Perfil battery corregido**: al cambiar de `battery` a `balanced` ahora restaura AOD y refresco en el acto (antes hacia falta un segundo toque o quedaba el estado mezclado).

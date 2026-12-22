@@ -21,6 +21,10 @@ final class ConfigStore {
     /** Preferencia local de la app (no se comparte con las apps enganchadas). */
     static final String KEY_MONITOR_ENABLED = "monitor_enabled";
     static final String KEY_MONITOR_SAVER = "monitor_saver";
+    static final String KEY_AUTO_COLD = "auto_cold";
+    static final String KEY_NIGHT_MODE = "night_mode";
+    static final String KEY_NIGHT_START = "night_start";
+    static final String KEY_NIGHT_END = "night_end";
     static final String KEY_LAST_CLEAN_VERSION = "last_clean_version";
     static final String KEY_MONITOR_LAST_SEEN = "monitor_last_seen";
     static final String KEY_AUTO_CHECK_UPDATES = "auto_check_updates";
@@ -168,6 +172,22 @@ final class ConfigStore {
 
     static void setMonitorSaverEnabled(Context context, boolean enabled) {
         prefs(context).edit().putBoolean(KEY_MONITOR_SAVER, enabled).apply();
+    }
+
+    static boolean isAutoColdEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_AUTO_COLD, false);
+    }
+
+    static void setAutoColdEnabled(Context context, boolean enabled) {
+        prefs(context).edit().putBoolean(KEY_AUTO_COLD, enabled).apply();
+    }
+
+    static boolean isNightModeEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_NIGHT_MODE, true);
+    }
+
+    static void setNightModeEnabled(Context context, boolean enabled) {
+        prefs(context).edit().putBoolean(KEY_NIGHT_MODE, enabled).apply();
     }
 
     private static boolean ensureBool(Context context, SharedPreferences p, String key, boolean def) {

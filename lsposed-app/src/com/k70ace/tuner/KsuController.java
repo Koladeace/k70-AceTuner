@@ -29,8 +29,11 @@ final class KsuController {
         String error = "";
         String profile = "balanced";
         boolean coldMode = false;
+        boolean coldManual = false;
+        boolean coldAuto = false;
         final Map<String, String> sysctl = new LinkedHashMap<>();
         final Map<String, String> settings = new LinkedHashMap<>();
+        final Map<String, String> battery = new LinkedHashMap<>();
         String wlanQdisc = "";
         String rmnetQdisc = "";
         String recentLog = "";
@@ -51,6 +54,8 @@ final class KsuController {
         long cpuTotal = 0L;
         long cpuIdle = 0L;
         float load1 = -1f;
+        boolean hasForeground = false;
+        String foregroundPkg = "";
     }
 
     static Status fetchStatus() {
@@ -112,6 +117,7 @@ final class KsuController {
             if (s.startsWith("--- Qdisc wlan0")) { section = "wlan"; continue; }
             if (s.startsWith("--- Qdisc rmnet")) { section = "rmnet"; continue; }
             if (s.startsWith("--- Ajustes")) { section = "settings"; continue; }
+            if (s.equals("--- Bateria ---")) { section = "battery"; continue; }
             if (s.startsWith("--- Log reciente")) { section = "log"; continue; }
             if (s.startsWith("---")) { section = ""; continue; }
             if (section.equals("log")) {
@@ -134,7 +140,9 @@ final class KsuController {
                 else if (section.equals("settings")) {
                     st.settings.put(k, v);
                     if ("modo_frio".equals(k)) st.coldMode = "ON".equalsIgnoreCase(v);
-                }
+                    else if ("modo_frio_manual".equals(k)) st.coldManual = "ON".equalsIgnoreCase(v);
+                    else if ("modo_frio_auto".equals(k)) st.coldAuto = "ON".equalsIgnoreCase(v);
+                } else if (section.equals("battery")) st.battery.put(k, v);
             }
         }
         st.recentLog = logs.toString().trim();
@@ -149,6 +157,22 @@ final class KsuController {
         return RootShell.run(CTL + " cold " + (enabled ? "on" : "off") + " 2>&1", 25);
     }
 
+    static RootShell.Result applyColdAuto(boolean enabled) {
+        return RootShell.run(CTL + " cold auto " + (enabled ? "on" : "off") + " 2>&1", 25);
+    }
+
+    static RootShell.Result fetchOriginal() {
+        return RootShell.run(CTL + " orig 2>&1", 15);
+    }
+
+    static RootShell.Result networkDiag() {
+        return RootShell.run(CTL + " netdiag 2>&1", 20);
+    }
+
+    static RootShell.Result networkRepair() {
+        return RootShell.run(CTL + " netrepair 2>&1", 25);
+    }
+
     static RootShell.Result restore() {
         return RootShell.run(CTL + " restore 2>&1", 25);
     }
@@ -157,6 +181,12 @@ final class KsuController {
         RootShell.Result r = RootShell.run(
                 "pm grant " + ctx.getPackageName() + " android.permission.WRITE_SECURE_SETTINGS 2>&1", 15);
         return r;
+    }
+
+    /** Concede el appop de acceso de uso (para detectar juegos en primer plano sin Root por tick). */
+    static RootShell.Result grantUsageStats(Context ctx) {
+        return RootShell.run(
+                "appops set " + ctx.getPackageName() + " GET_USAGE_STATS allow 2>&1", 15);
     }
 
     static boolean hasWriteSecureSettings(Context ctx) {
@@ -220,6 +250,10 @@ final class KsuController {
     }
 
     static RootInfo pollRootInfo() {
+        return pollRootInfo(false);
+    }
+
+    static RootInfo pollRootInfo(boolean includeForeground) {
         RootInfo info = new RootInfo();
         String cmd = "echo @@CPU@@\n"
                 + "head -n 1 /proc/stat 2>/dev/null\n"
@@ -231,6 +265,10 @@ final class KsuController {
                 + "echo \"$lsp\"\n"
                 + "echo @@TUNER@@\n"
                 + "tail -n 25 /data/adb/k70-tuner/tuner.log 2>/dev/null\n"
+                + (includeForeground
+                        ? "echo @@FG@@\n"
+                        + "dumpsys activity activities 2>/dev/null | grep -m1 -E 'ResumedActivity|topResumedActivity' 2>/dev/null\n"
+                        : "")
                 + "echo @@PROP@@\n"
                 + "cat " + MODULE_DIR + "/module.prop 2>/dev/null";
         RootShell.Result r = RootShell.run(cmd, 12);
@@ -243,6 +281,7 @@ final class KsuController {
         int iLoad = out.indexOf("@@LOAD@@");
         int iLsp = out.indexOf("@@LSP@@");
         int iTuner = out.indexOf("@@TUNER@@");
+        int iFg = out.indexOf("@@FG@@\n");
         int iProp = out.indexOf("@@PROP@@");
         if (iCpu >= 0 && iLoad > iCpu) {
             parseCpuLine(info, out.substring(iCpu + 7, iLoad));
@@ -255,8 +294,13 @@ final class KsuController {
             if (info.error.isEmpty()) info.error = "Root no disponible (codigo " + r.code + ")";
             return info;
         }
+        int tunerEnd = iFg > iTuner && iFg < iProp ? iFg : iProp;
         String lspText = out.substring(iLsp + 7, iTuner);
-        String tunerText = out.substring(iTuner + 9, iProp);
+        String tunerText = out.substring(iTuner + 9, tunerEnd);
+        if (iFg > iTuner && iFg < iProp) {
+            String fgText = out.substring(iFg + 7, iProp);
+            parseForegroundLine(info, fgText);
+        }
         String propText = out.substring(iProp + 8);
         for (String line : lspText.split("\n")) {
             String s = line.trim();
@@ -270,6 +314,27 @@ final class KsuController {
         info.ok = r.code == 0 || info.lspLines.size() > 0 || !info.tunerLines.isEmpty();
         if (!info.ok && info.error.isEmpty()) info.error = firstLine(out);
         return info;
+    }
+
+    private static void parseForegroundLine(RootInfo info, String text) {
+        if (text == null) return;
+        for (String line : text.split("\n")) {
+            int idx = line.indexOf("ResumedActivity");
+            if (idx < 0) continue;
+            String[] parts = line.substring(idx).trim().split("\\s+");
+            for (int j = 0; j < parts.length - 1; j++) {
+                String tok = parts[j];
+                if (tok.length() > 1 && tok.charAt(0) == 'u' && Character.isDigit(tok.charAt(1))) {
+                    String cmp = parts[j + 1];
+                    int slash = cmp.indexOf('/');
+                    if (slash > 0) {
+                        info.foregroundPkg = cmp.substring(0, slash);
+                        info.hasForeground = !info.foregroundPkg.isEmpty();
+                        return;
+                    }
+                }
+            }
+        }
     }
 
     private static void parseCpuLine(RootInfo info, String text) {
